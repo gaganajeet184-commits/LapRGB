@@ -181,5 +181,6 @@ class TrayIcon:
             item("Stop (keep colour)", "stop"),
             item("Power Off", "power_off"),
             Menu.SEPARATOR,
+            item("♥ Support LapRGB", "support"),
             item("Exit", "exit"),
         )

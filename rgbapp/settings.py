@@ -68,6 +68,12 @@ class Settings:
     cached_model_name: str = ""
     cached_keyboard_type: str = ""
 
+    # Support prompt.  Kept deliberately quiet: no first-run popup, no
+    # repeated nagging, and a permanent opt-out.
+    support_prompt_launches: int = 0
+    support_prompt_next_at: float = 0.0
+    support_prompt_disabled: bool = False
+
     # Internal
     schema: int = 2
 
@@ -92,6 +98,14 @@ class Settings:
         self.screen_scale = _clamp_int(self.screen_scale, 75, 100, 100)
         self.idle_dim_minutes = _clamp_int(self.idle_dim_minutes, 1, 240, 5)
         self.idle_off_minutes = _clamp_int(self.idle_off_minutes, 1, 480, 15)
+        self.support_prompt_launches = _clamp_int(
+            self.support_prompt_launches, 0, 1_000_000, 0
+        )
+        try:
+            self.support_prompt_next_at = max(0.0, float(self.support_prompt_next_at))
+        except (TypeError, ValueError):
+            self.support_prompt_next_at = 0.0
+        self.support_prompt_disabled = bool(self.support_prompt_disabled)
         if self.audio_style not in {"adaptive", "spectrum", "beat", "both", "pulse", "vu", "rainbow", "classic"}:
             self.audio_style = "adaptive"
         # Screen sync has one rule now: the most prominent vivid colour.

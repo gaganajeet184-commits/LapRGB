@@ -42,6 +42,7 @@ from .constants import (
     ENGINE_REPO,
     ENGINE_VERSION,
     MUTED,
+    SUPPORT_URL,
     OFF,
     PRESETS,
     SCREEN_MODES,
@@ -63,6 +64,12 @@ log = get_logger("ui")
 FONT = "Segoe UI"
 FONT_SEMI = "Segoe UI Semibold"
 FONT_MONO = "Consolas"
+
+# Give the app time to prove useful before asking for support.  The prompt is
+# non-modal, disappears by itself, can be snoozed, and has a permanent opt-out.
+SUPPORT_PROMPT_MIN_LAUNCHES = 6
+SUPPORT_PROMPT_COOLDOWN = 30 * 24 * 60 * 60
+SUPPORT_PROMPT_SNOOZE = 14 * 24 * 60 * 60
 
 
 # ---------------------------------------------------------------------------
@@ -411,6 +418,8 @@ class RGBApp:
         self._last_now_color: tuple[int, int, int] | None = None
         self._diagnostics_running = False
         self._update_check_running = False
+        self._support_toast: tk.Frame | None = None
+        self._support_toast_job: str | None = None
 
         self._solid_rgb = list(self.settings.solid_color)
         self._audio_devices = []
@@ -551,7 +560,7 @@ class RGBApp:
         left.pack(side="left", fill="y")
         logo = tk.Canvas(left, width=36, height=36, bg=BG_ALT, highlightthickness=0)
         logo.create_rectangle(2, 2, 34, 34, fill=CARD, outline=BORDER)
-        logo.create_text(18, 18, text="G", fill=ACCENT, font=(FONT_SEMI, 17, "bold"))
+        logo.create_text(18, 18, text="L", fill=ACCENT, font=(FONT_SEMI, 17, "bold"))
         logo.pack(side="left", padx=(0, 11))
         titles = tk.Frame(left, bg=BG_ALT)
         titles.pack(side="left")
@@ -782,6 +791,22 @@ class RGBApp:
 
         right = tk.Frame(inner, bg=BG_ALT)
         right.pack(side="right", fill="y")
+        self.footer_support = tk.Button(
+            right,
+            text="♡ Support",
+            command=self._open_support,
+            bg=BG_ALT,
+            fg=MUTED,
+            activebackground=CARD,
+            activeforeground=TEXT,
+            relief="flat",
+            bd=0,
+            padx=6,
+            pady=2,
+            font=(FONT, 8),
+            cursor="hand2",
+        )
+        self.footer_support.pack(side="right", padx=(14, 0), pady=2)
         self.footer_engine_label = tk.Label(
             right, text="Engine: —", bg=BG_ALT, fg=DIM, font=(FONT, 8)
         )
@@ -2402,7 +2427,15 @@ class RGBApp:
             fg=MUTED,
             font=(FONT, 9),
             anchor="w",
-        ).pack(fill="x", pady=(2, 8))
+        ).pack(fill="x", pady=(2, 2))
+        tk.Label(
+            hero,
+            text="Publisher: Gagan  ·  Built with AI pair-programming assistance from OpenCode",
+            bg=CARD,
+            fg=MUTED,
+            font=(FONT, 9),
+            anchor="w",
+        ).pack(fill="x", pady=(0, 8))
         tk.Label(
             hero,
             text=(
@@ -2425,6 +2458,9 @@ class RGBApp:
         self._button(
             row, "Open engine on GitHub", lambda: webbrowser.open(ENGINE_REPO), "secondary"
         ).pack(side="left")
+        self._button(
+            row, "Support LapRGB", lambda: webbrowser.open(SUPPORT_URL), "secondary"
+        ).pack(side="left", padx=(6, 0))
 
         hardware_outer, hardware = self._card(inner, fill="x", pady=(0, 10))
         self._card_title(hardware, "Hardware")
@@ -2467,6 +2503,7 @@ class RGBApp:
         tk.Label(
             credits,
             text=(
+                "LapRGB by Gagan, built with AI pair-programming assistance from OpenCode.\n"
                 "DeviceIoControl/CppKeyboardColour for the official engine and reverse-engineering notes.\n"
                 "silent-ram/ClevoLEDKeyboardControl for the DCHU protocol reference.\n"
                 "soundcard, PyAudioWPatch, mss, Pillow and pystray for the supporting libraries."
@@ -2478,6 +2515,26 @@ class RGBApp:
             anchor="w",
             wraplength=720,
         ).pack(fill="x")
+
+        support_outer, support = self._card(inner, fill="x", pady=(10, 0))
+        self._card_title(support, "Support LapRGB")
+        tk.Label(
+            support,
+            text=(
+                "LapRGB is free and made in my spare time. If it has made your "
+                "keyboard setup better, you can buy me a coffee through GitHub "
+                "Sponsors. No pressure — nothing is blocked."
+            ),
+            bg=CARD,
+            fg=MUTED,
+            font=(FONT, 9),
+            justify="left",
+            anchor="w",
+            wraplength=720,
+        ).pack(fill="x")
+        self._button(
+            support, "Buy me a coffee on GitHub", self._open_support, "primary"
+        ).pack(anchor="w", pady=(9, 0))
 
     def _info_row(self, parent: tk.Widget, label: str) -> tk.Label:
         row = tk.Frame(parent, bg=CARD)
@@ -2539,7 +2596,12 @@ class RGBApp:
         # The hardware has four brightness levels; run it at full and let the
         # software brightness slider do the smooth dimming.
         self.keyboard.set_brightness(4)
+        self.settings.support_prompt_launches = min(
+            1_000_000, self.settings.support_prompt_launches + 1
+        )
+        self._schedule_save()
         self._poll()
+        self.root.after(12000, self._maybe_show_support_prompt)
 
         if self.settings.restore_last_mode and not getattr(self.store, "corrupt", False):
             self._starting = True
@@ -2876,6 +2938,7 @@ class RGBApp:
                 self.root.focus_force()
             except Exception:
                 pass
+            self.root.after(1500, self._maybe_show_support_prompt)
         elif action == "solid":
             if isinstance(payload, (tuple, list)) and len(payload) == 3:
                 self._set_solid_rgb(payload)
@@ -2894,8 +2957,105 @@ class RGBApp:
             self._stop_all()
         elif action == "power_off":
             self._power_off()
+        elif action == "support":
+            self._open_support()
         elif action == "exit":
             self._exit_app()
+
+    # ------------------------------------------------------------------
+    # Support prompt
+    # ------------------------------------------------------------------
+    def _open_support(self) -> None:
+        try:
+            webbrowser.open(SUPPORT_URL)
+        except Exception:
+            log.debug("Could not open the support page", exc_info=True)
+
+    def _maybe_show_support_prompt(self) -> None:
+        if self._closing or self._support_toast is not None:
+            return
+        if self.settings.support_prompt_disabled:
+            return
+        if self.settings.support_prompt_launches < SUPPORT_PROMPT_MIN_LAUNCHES:
+            return
+        if self.settings.support_prompt_next_at > time.time():
+            return
+        try:
+            if self.root.state() in {"withdrawn", "iconic"}:
+                return
+        except Exception:
+            pass
+        self._show_support_toast()
+
+    def _show_support_toast(self) -> None:
+        self.settings.support_prompt_next_at = time.time() + SUPPORT_PROMPT_COOLDOWN
+        self._schedule_save()
+        toast = tk.Frame(
+            self.root,
+            bg=CARD,
+            highlightbackground=ACCENT,
+            highlightthickness=1,
+        )
+        toast.place(relx=1.0, rely=1.0, x=-20, y=-44, anchor="se")
+        self._support_toast = toast
+
+        inner = tk.Frame(toast, bg=CARD)
+        inner.pack(padx=16, pady=12)
+        tk.Label(
+            inner,
+            text="Thanks for using LapRGB",
+            bg=CARD,
+            fg=TEXT,
+            font=(FONT_SEMI, 11),
+            anchor="w",
+        ).pack(fill="x")
+        tk.Label(
+            inner,
+            text=(
+                "LapRGB is free and made in my spare time. If it has made your "
+                "keyboard setup better, you can buy me a coffee on GitHub. "
+                "No pressure — nothing is blocked."
+            ),
+            bg=CARD,
+            fg=MUTED,
+            font=(FONT, 9),
+            justify="left",
+            wraplength=430,
+            anchor="w",
+        ).pack(fill="x", pady=(4, 9))
+
+        row = tk.Frame(inner, bg=CARD)
+        row.pack(fill="x")
+        self._button(row, "Buy me a coffee", self._open_support, "primary").pack(side="left")
+        self._button(row, "Maybe later", self._snooze_support, "ghost").pack(
+            side="left", padx=(6, 0)
+        )
+        self._button(row, "Don't ask again", self._disable_support, "ghost").pack(
+            side="left", padx=(6, 0)
+        )
+
+        self._support_toast_job = self.root.after(30000, self._hide_support_toast)
+
+    def _snooze_support(self) -> None:
+        self.settings.support_prompt_next_at = time.time() + SUPPORT_PROMPT_SNOOZE
+        self._schedule_save()
+        self._hide_support_toast()
+
+    def _disable_support(self) -> None:
+        self.settings.support_prompt_disabled = True
+        self._schedule_save()
+        self._hide_support_toast()
+
+    def _hide_support_toast(self) -> None:
+        if self._support_toast_job is not None:
+            try:
+                self.root.after_cancel(self._support_toast_job)
+            except Exception:
+                pass
+            self._support_toast_job = None
+        if self._support_toast is not None:
+            self._support_toast.destroy()
+            self._support_toast = None
 
     # ------------------------------------------------------------------
     # Polling / live status

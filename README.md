@@ -87,6 +87,20 @@ Typing reactions never interrupt Audio Sync or Screen Sync.
 
 ---
 
+## Support LapRGB
+
+If LapRGB is useful to you, you can buy me a coffee through **GitHub Sponsors**:
+
+**https://github.com/sponsors/gaganajeet184-commits**
+
+GitHub Sponsors is the only donation method used by this project. Payments are handled by GitHub (one-time or monthly), and payouts are made through Stripe. This keeps everything on GitHub without a separate donation site.
+
+The repository's `.github/FUNDING.yml` also enables a Sponsor button on GitHub once the Sponsors profile is active.
+
+The app also has a quiet, non-modal thank-you reminder that can appear after several launches. It never blocks the app, disappears on its own, can be snoozed, and has a permanent **Don't ask again** option. It is not shown on first run.
+
+---
+
 ## Download and run
 
 1. Open the **Releases** page and download `LapRGB.exe`.

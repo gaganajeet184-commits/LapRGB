@@ -16,6 +16,7 @@ ENGINE_REPO = "https://github.com/DeviceIoControl/CppKeyboardColour"
 ENGINE_RELEASES = ENGINE_REPO + "/releases/latest"
 
 PROTOCOL_REPO = "https://github.com/silent-ram/ClevoLEDKeyboardControl"
+SUPPORT_URL = "https://github.com/sponsors/gaganajeet184-commits"
 
 
 def _base_dir() -> Path:
