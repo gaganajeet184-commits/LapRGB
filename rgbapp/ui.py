@@ -42,18 +42,30 @@ from .constants import (
     ENGINE_REPO,
     ENGINE_VERSION,
     MUTED,
+    PER_KEY_SUPPORTED,
     SUPPORT_URL,
     OFF,
     PRESETS,
     SCREEN_MODES,
     SUCCESS,
+    resource_path,
     TEXT,
     WARNING,
+    ZONE_EDITION,
+    ZONE_EFFECTS,
+    ZONE_EFFECT_BY_ID,
+    ZONE_LABELS,
 )
 from .effects import EffectEngine
 from .hooks import Hooks
 from .keyboard import KeyboardController
 from .log import get_logger, log_path
+from .openrgb_sync import (
+    OPENRGB_INSTALL_URL,
+    OpenRGBSync,
+    package_available as openrgb_package_available,
+    test_connection as test_openrgb_connection,
+)
 from .screen import ScreenEngine
 from .settings import SettingsStore
 from .startup import apply_startup, sync_existing_startup
@@ -422,6 +434,13 @@ class RGBApp:
         self._support_toast_job: str | None = None
 
         self._solid_rgb = list(self.settings.solid_color)
+        self._zone_rgb = [list(colour) for colour in self.settings.zone_colors]
+        self._zone_canvases: list[tk.Canvas] = []
+        self._zone_hex_vars: list[tk.StringVar] = []
+        self._zone_hex_entries: list[tk.Entry] = []
+        self._zone_apply_var = tk.BooleanVar(value=True)
+        self.rgb_sync = OpenRGBSync(self.settings)
+        self.effects.set_external_sync(self.rgb_sync.request_sync)
         self._audio_devices = []
         self._audio_device_labels: list[str] = []
         self._audio_device_map: dict[str, str] = {}
@@ -482,7 +501,7 @@ class RGBApp:
         except Exception:
             pass
         try:
-            ico = Path(__file__).resolve().parent.parent / "assets" / "app.ico"
+            ico = resource_path("assets/app.ico")
             if ico.exists():
                 self.root.iconbitmap(default=str(ico))
         except Exception:
@@ -569,7 +588,11 @@ class RGBApp:
         ).pack(anchor="w")
         tk.Label(
             titles,
-            text="Single-zone RGB controller  ·  direct hardware engine",
+            text=(
+                "3-zone RGB controller  ·  experimental hardware path"
+                if ZONE_EDITION
+                else "Single-zone RGB controller  ·  direct hardware engine"
+            ),
             bg=BG_ALT,
             fg=MUTED,
             font=(FONT, 9),
@@ -637,7 +660,12 @@ class RGBApp:
 
         section("CONTROL")
         nav = [
+            ("solid", "All Zones"),
+            ("zones", "3-Zone Colours"),
+        ] if ZONE_EDITION else [
             ("solid", "Solid Colour"),
+        ]
+        nav += [
             ("effects", "Effects"),
             ("audio", "Audio Sync"),
             ("screen", "Screen Sync"),
@@ -821,6 +849,8 @@ class RGBApp:
     # ------------------------------------------------------------------
     def _build_pages(self) -> None:
         self._build_solid_page()
+        if ZONE_EDITION:
+            self._build_zones_page()
         self._build_effects_page()
         self._build_audio_page()
         self._build_screen_page()
@@ -978,8 +1008,12 @@ class RGBApp:
         page = self._new_page("solid")
         self._page_header(
             page,
-            "Solid Colour",
-            "Pick any colour and send it to the keyboard. Single-zone hardware lights every key the same colour.",
+            "All Zones" if ZONE_EDITION else "Solid Colour",
+            (
+                "Set all three zones to the same colour. Use 3-Zone Colours for independent left, centre and right lighting."
+                if ZONE_EDITION
+                else "Pick any colour and send it to the keyboard. Single-zone hardware lights every key the same colour."
+            ),
         )
         body = tk.Frame(page, bg=BG)
         body.pack(fill="both", expand=True, padx=22, pady=(0, 16))
@@ -1125,7 +1159,7 @@ class RGBApp:
         note_outer, note = self._card(right, fill="x", pady=(12, 0))
         tk.Label(
             note,
-            text="WHY SINGLE-ZONE?",
+            text="WHY THREE ZONES?" if ZONE_EDITION else "WHY SINGLE-ZONE?",
             bg=CARD,
             fg=DIM,
             font=(FONT_SEMI, 8),
@@ -1134,7 +1168,12 @@ class RGBApp:
         tk.Label(
             note,
             text=(
-                "This Acer Aspire A715 uses a CLEVO keyboard with one lighting zone. "
+                "Supported CLEVO 3-zone keyboards have three independent lighting "
+                "zones: left, centre and right. They are not per-key keyboards. "
+                "Use the 3-Zone Colours page or the 3-Zone effects to show a "
+                "gradient across the keyboard."
+                if ZONE_EDITION
+                else "This Acer Aspire A715 uses a CLEVO keyboard with one lighting zone. "
                 "Every key shares the same colour, so per-key effects are not possible "
                 "in hardware. The app still gives you smooth fades, audio sync and screen sync."
             ),
@@ -1174,7 +1213,11 @@ class RGBApp:
         )
         canvas.create_text(
             166, 92,
-            text=f"Brightness {self.settings.brightness}%  ·  single zone",
+            text=(
+                f"Brightness {self.settings.brightness}%  ·  3 zones"
+                if ZONE_EDITION
+                else f"Brightness {self.settings.brightness}%  ·  single zone"
+            ),
             anchor="w",
             fill=MUTED,
             font=(FONT, 9),
@@ -1282,6 +1325,229 @@ class RGBApp:
         self._schedule_save()
 
     # ------------------------------------------------------------------
+    # 3-zone colour page
+    # ------------------------------------------------------------------
+    def _build_zones_page(self) -> None:
+        page = self._new_page("zones")
+        self._page_header(
+            page,
+            "3-Zone Colours",
+            "Set the left, centre and right lighting zones independently. "
+            "Supported CLEVO keyboards have three zones, not per-key RGB.",
+        )
+        scroll = ScrollFrame(page, bg=BG)
+        scroll.pack(fill="both", expand=True, padx=22, pady=(0, 16))
+        inner = scroll.inner
+
+        note_outer, note = self._card(inner, fill="x", pady=(0, 10))
+        self._card_title(
+            note,
+            "How this works",
+            "Each zone is controlled by a separate CLEVO SetKBLED command. "
+            "The three colours are sent as one short sequence per frame, so "
+            "audio, screen and animated effects stay smooth.",
+        )
+        self.zones_hw_note = tk.Label(
+            note,
+            text="",
+            bg=CARD,
+            fg=MUTED,
+            font=(FONT, 8),
+            justify="left",
+            anchor="w",
+            wraplength=720,
+        )
+        self.zones_hw_note.pack(fill="x", pady=(0, 2))
+
+        self._check(
+            note,
+            "Apply immediately when a colour changes",
+            self._zone_apply_var,
+        ).pack(fill="x", pady=(4, 0))
+
+        cards = tk.Frame(inner, bg=BG)
+        cards.pack(fill="x")
+        for index, label in enumerate(ZONE_LABELS):
+            cards.grid_columnconfigure(index, weight=1)
+            outer, card = self._card_grid(cards, 0, index, sticky="nsew", padx=4)
+            self._card_title(card, f"{label} zone")
+            canvas = tk.Canvas(
+                card,
+                width=210,
+                height=92,
+                bg=CARD,
+                highlightthickness=0,
+                bd=0,
+                cursor="hand2",
+            )
+            canvas.pack(fill="x", pady=(0, 7))
+            canvas.bind("<Button-1>", lambda _e, i=index: self._pick_zone_colour(i))
+            self._zone_canvases.append(canvas)
+
+            self._button(
+                card,
+                "Pick colour…",
+                lambda i=index: self._pick_zone_colour(i),
+                "secondary",
+                fill="x",
+            )
+
+            hex_row = tk.Frame(card, bg=CARD)
+            hex_row.pack(fill="x", pady=(7, 0))
+            variable = tk.StringVar(value=hexc(self._zone_rgb[index]))
+            self._zone_hex_vars.append(variable)
+            entry = tk.Entry(
+                hex_row,
+                textvariable=variable,
+                width=10,
+                bg=BG_ALT,
+                fg=TEXT,
+                insertbackground=TEXT,
+                relief="flat",
+                highlightthickness=1,
+                highlightbackground=BORDER,
+                highlightcolor=ACCENT,
+                font=(FONT_MONO, 10),
+            )
+            entry.pack(side="left", fill="x", expand=True, ipady=3, padx=(0, 4))
+            entry.bind("<Return>", lambda _e, i=index: self._zone_hex_apply(i))
+            self._zone_hex_entries.append(entry)
+            self._button(
+                hex_row,
+                "Set",
+                lambda i=index: self._zone_hex_apply(i),
+                "ghost",
+            ).pack(side="left")
+
+            presets = tk.Frame(card, bg=CARD)
+            presets.pack(fill="x", pady=(8, 0))
+            for col in range(6):
+                presets.grid_columnconfigure(col, weight=1)
+            quick = [
+                ("Red", (255, 0, 0)),
+                ("Orange", (255, 96, 0)),
+                ("Gold", (255, 196, 0)),
+                ("Green", (0, 255, 64)),
+                ("Cyan", (0, 224, 255)),
+                ("Blue", (0, 0, 255)),
+                ("Violet", (168, 0, 255)),
+                ("Sakura", (255, 110, 168)),
+                ("White", (255, 255, 255)),
+                ("Warm white", (255, 214, 170)),
+                ("Forest", (24, 160, 88)),
+                ("Off", (0, 0, 0)),
+            ]
+            for preset_index, (name, rgb) in enumerate(quick):
+                swatch = tk.Button(
+                    presets,
+                    bg=hexc(rgb),
+                    activebackground=hexc(rgb),
+                    relief="flat",
+                    bd=0,
+                    height=1,
+                    highlightthickness=1,
+                    highlightbackground=BORDER,
+                    cursor="hand2",
+                    command=lambda i=index, c=rgb: self._set_zone_rgb(i, c, apply=True),
+                )
+                swatch.grid(
+                    row=preset_index // 6,
+                    column=preset_index % 6,
+                    sticky="nsew",
+                    padx=2,
+                    pady=2,
+                )
+                Tooltip(swatch, name)
+
+        actions = tk.Frame(inner, bg=BG)
+        actions.pack(fill="x", pady=(12, 0))
+        self._button(
+            actions, "Apply 3-Zone Colours", self._apply_zones, "primary"
+        ).pack(side="left")
+        self._button(
+            actions, "Try 3-Zone Rainbow", lambda: self._start_effect("zone_rainbow"), "secondary"
+        ).pack(side="left", padx=(7, 0))
+        self._button(
+            actions,
+            "Reset to red / green / blue",
+            self._reset_zones,
+            "ghost",
+        ).pack(side="right")
+
+        self._draw_zone_previews()
+
+    def _draw_zone_previews(self) -> None:
+        for index, canvas in enumerate(self._zone_canvases):
+            if index >= len(self._zone_rgb):
+                continue
+            colour = tuple(self._zone_rgb[index])
+            canvas.delete("all")
+            canvas.create_rectangle(0, 0, 220, 100, fill=hexc(colour), outline="")
+            # A small dark footer keeps the zone name readable even on white.
+            canvas.create_rectangle(0, 66, 220, 100, fill="#10141b", outline="")
+            canvas.create_text(
+                9,
+                82,
+                text=ZONE_LABELS[index].upper(),
+                fill=hexc(colour),
+                anchor="w",
+                font=(FONT_SEMI, 9),
+            )
+
+    def _set_zone_rgb(
+        self,
+        index: int,
+        rgb: tuple[int, int, int] | list[int],
+        apply: bool = False,
+    ) -> None:
+        if not 0 <= index < 3:
+            return
+        self._zone_rgb[index] = [
+            max(0, min(255, int(channel))) for channel in rgb[:3]
+        ]
+        if index < len(self._zone_hex_vars):
+            self._zone_hex_vars[index].set(hexc(self._zone_rgb[index]))
+        self.settings.set_zones(self._zone_rgb)
+        self._draw_zone_previews()
+        self._schedule_save()
+        if apply and self._zone_apply_var.get():
+            self._apply_zones()
+
+    def _zone_hex_apply(self, index: int) -> None:
+        if not 0 <= index < len(self._zone_hex_vars):
+            return
+        rgb = parse_hex(self._zone_hex_vars[index].get())
+        if rgb is None:
+            messagebox.showwarning(
+                "Hex colour",
+                "Enter a colour as RRGGBB or #RRGGBB.",
+                parent=self.root,
+            )
+            self._zone_hex_vars[index].set(hexc(self._zone_rgb[index]))
+            return
+        self._set_zone_rgb(index, rgb, apply=True)
+
+    def _pick_zone_colour(self, index: int) -> None:
+        rgb = colorchooser.askcolor(
+            color=hexc(self._zone_rgb[index]),
+            parent=self.root,
+            title=f"Pick the {ZONE_LABELS[index].lower()} zone colour",
+        )
+        if rgb and rgb[0]:
+            self._set_zone_rgb(
+                index, tuple(int(channel) for channel in rgb[0]), apply=True
+            )
+
+    def _reset_zones(self) -> None:
+        defaults = [(255, 0, 0), (0, 255, 64), (0, 0, 255)]
+        for index, rgb in enumerate(defaults):
+            self._set_zone_rgb(index, rgb)
+        self._apply_zones()
+
+    def _apply_zones(self) -> None:
+        self._start_zones(self._zone_rgb, announce=True)
+
+    # ------------------------------------------------------------------
     # Effects page
     # ------------------------------------------------------------------
     def _build_effects_page(self) -> None:
@@ -1289,7 +1555,12 @@ class RGBApp:
         self._page_header(
             page,
             "Effects",
-            "Smooth, hardware-driven effects rendered in Python. The base colour is used by most effects.",
+            (
+                "Smooth effects rendered in Python. The 3-Zone section drives left, "
+                "centre and right independently; other effects use one colour."
+                if ZONE_EDITION
+                else "Smooth, hardware-driven effects rendered in Python. The base colour is used by most effects."
+            ),
         )
         scroll = ScrollFrame(page, bg=BG)
         scroll.pack(fill="both", expand=True, padx=22, pady=(0, 16))
@@ -1323,7 +1594,10 @@ class RGBApp:
         self._button(row, "Stop", self._stop_all, "secondary").pack(side="right", padx=(8, 0))
 
         grouped: dict[str, list[dict]] = {}
-        for effect in EFFECTS:
+        catalogue = list(EFFECTS)
+        if ZONE_EDITION:
+            catalogue += ZONE_EFFECTS
+        for effect in catalogue:
             grouped.setdefault(effect["category"], []).append(effect)
         for category, items in grouped.items():
             tk.Label(
@@ -1942,7 +2216,11 @@ class RGBApp:
         tk.Label(
             preview,
             text=(
-                "This keyboard is single-zone. Screen sync uses the most prominent "
+                "Three screen zones uses the left, centre and right thirds of the "
+                "screen independently. The other modes use the most prominent vivid "
+                "colour and never blend two screen colours."
+                if ZONE_EDITION
+                else "This keyboard is single-zone. Screen sync uses the most prominent "
                 "vivid colour and never blends two screen colours."
             ),
             bg=CARD,
@@ -2132,13 +2410,20 @@ class RGBApp:
         self._card_title(
             engine,
             "Keyboard engine",
-            "Direct DLL is the fast path used by audio and screen sync. The official CLI is a fallback.",
+            (
+                "Auto uses the 3-zone WMI path when CLEVOMOF.dll is registered, "
+                "then falls back to the DLL or the official CLI."
+                if ZONE_EDITION
+                else "Direct DLL is the fast path used by audio and screen sync. The official CLI is a fallback."
+            ),
         )
         self._engine_map = {
             "Auto (recommended)": "auto",
             "Direct DLL (fastest)": "direct",
             "Official CLI (fallback)": "cli",
         }
+        if ZONE_EDITION:
+            self._engine_map["3-zone WMI (CLEVO)"] = "wmi"
         self.engine_var = tk.StringVar()
         for label, key in self._engine_map.items():
             if key == self.settings.color_engine:
@@ -2174,6 +2459,92 @@ class RGBApp:
             engine, "Open engine folder", self._open_engine_folder, "ghost",
             fill="x", pady=(6, 0)
         )
+
+        sync_outer, sync = self._card(inner, fill="x", pady=(0, 10))
+        self._card_title(
+            sync,
+            "Other RGB devices (OpenRGB)",
+            "Mirror the keyboard's current colour to every device that OpenRGB "
+            "is controlling. OpenRGB must be running with its SDK server enabled.",
+        )
+        self.openrgb_var = tk.BooleanVar(value=self.settings.openrgb_sync)
+        self._check(
+            sync,
+            "Sync colour to OpenRGB devices",
+            self.openrgb_var,
+            self._on_openrgb_toggle,
+        ).pack(fill="x")
+        sync_row = tk.Frame(sync, bg=CARD)
+        sync_row.pack(fill="x", pady=(6, 0))
+        tk.Label(
+            sync_row, text="Server", bg=CARD, fg=MUTED, font=(FONT, 9)
+        ).pack(side="left")
+        self.openrgb_host_var = tk.StringVar(value=self.settings.openrgb_host)
+        self.openrgb_port_var = tk.StringVar(value=str(self.settings.openrgb_port))
+        host_entry = tk.Entry(
+            sync_row,
+            textvariable=self.openrgb_host_var,
+            width=18,
+            bg=BG_ALT,
+            fg=TEXT,
+            insertbackground=TEXT,
+            relief="flat",
+            highlightthickness=1,
+            highlightbackground=BORDER,
+            highlightcolor=ACCENT,
+            font=(FONT_MONO, 9),
+        )
+        host_entry.pack(side="left", padx=(7, 4), ipady=3)
+        host_entry.bind("<Return>", lambda _e: self._apply_openrgb_settings())
+        self._spinbox(
+            sync_row,
+            self.openrgb_port_var,
+            1,
+            65535,
+            self._apply_openrgb_settings,
+        ).pack(side="left", padx=(0, 6))
+        self._button(
+            sync_row,
+            "Save & test",
+            self._apply_openrgb_settings,
+            "secondary",
+        ).pack(side="left")
+        self._button(
+            sync_row,
+            "Open OpenRGB",
+            lambda: webbrowser.open(OPENRGB_INSTALL_URL),
+            "ghost",
+        ).pack(side="left", padx=(6, 0))
+        self.openrgb_status_label = tk.Label(
+            sync,
+            text=(
+                "OpenRGB sync is off."
+                if not self.settings.openrgb_sync
+                else "Waiting for the OpenRGB bridge…"
+            ),
+            bg=CARD,
+            fg=MUTED,
+            font=(FONT, 8),
+            justify="left",
+            anchor="w",
+            wraplength=720,
+        )
+        self.openrgb_status_label.pack(fill="x", pady=(7, 0))
+        tk.Label(
+            sync,
+            text=(
+                "Setup: install OpenRGB, enable Settings → SDK Server in OpenRGB, "
+                "then turn this on. The bridge averages the three keyboard zones "
+                "into one colour for external devices; per-device mapping is not "
+                "assumed. It reconnects automatically and never blocks lighting."
+            ),
+            bg=CARD,
+            fg=DIM,
+            font=(FONT, 8),
+            justify="left",
+            anchor="w",
+            wraplength=720,
+        ).pack(fill="x", pady=(4, 0))
 
         diag_outer, diag = self._card(inner, fill="x", pady=(0, 10))
         self._card_title(
@@ -2394,6 +2765,7 @@ class RGBApp:
                 "Keyboard engine", f"Could not switch engine:\n\n{exc}", parent=self.root
             )
             return
+        self.effects.refresh()
         self._update_kb_info()
         self._set_status("Engine applied", SUCCESS)
 
@@ -2401,6 +2773,78 @@ class RGBApp:
         from .constants import BASE_DIR
 
         self._open_path(BASE_DIR)
+
+    def _on_openrgb_toggle(self) -> None:
+        enabled = bool(self.openrgb_var.get())
+        self.settings.openrgb_sync = enabled
+        self._schedule_save()
+        if enabled:
+            self.rgb_sync.start()
+            self.rgb_sync.reconnect()
+            self.effects.refresh()
+            self._set_status("OpenRGB sync on", ACCENT)
+        else:
+            self._set_status("OpenRGB sync off", MUTED)
+        try:
+            if enabled:
+                self.openrgb_status_label.configure(
+                    text="Waiting for the OpenRGB bridge…", fg=WARNING
+                )
+            else:
+                self.openrgb_status_label.configure(
+                    text="OpenRGB sync is off.", fg=MUTED
+                )
+        except Exception:
+            pass
+
+    def _apply_openrgb_settings(self) -> None:
+        host = self.openrgb_host_var.get().strip() or "127.0.0.1"
+        try:
+            port = int(self.openrgb_port_var.get())
+        except (TypeError, ValueError):
+            port = 0
+        if not 1 <= port <= 65535:
+            messagebox.showwarning(
+                "OpenRGB server",
+                "Enter a port between 1 and 65535 (the OpenRGB default is 6742).",
+                parent=self.root,
+            )
+            self.openrgb_port_var.set("6742")
+            return
+        self.settings.openrgb_host = host
+        self.settings.openrgb_port = port
+        self._schedule_save()
+        self.rgb_sync.start()
+        self.rgb_sync.reconnect()
+        self.openrgb_status_label.configure(
+            text=f"Testing {host}:{port}…", fg=WARNING
+        )
+        if getattr(self, "_openrgb_testing", False):
+            return
+        self._openrgb_testing = True
+
+        def work() -> None:
+            ok, detail = test_openrgb_connection(host, port)
+            self._ui_queue.put(
+                lambda: self._openrgb_test_done(ok, detail, host, port)
+            )
+
+        threading.Thread(target=work, name="OpenRGB-Test", daemon=True).start()
+
+    def _openrgb_test_done(
+        self, ok: bool, detail: str, host: str, port: int
+    ) -> None:
+        self._openrgb_testing = False
+        try:
+            self.openrgb_status_label.configure(
+                text=detail, fg=SUCCESS if ok else WARNING
+            )
+        except Exception:
+            pass
+        if ok and self.settings.openrgb_sync:
+            self.rgb_sync.reconnect()
+            self.effects.refresh()
+        log.info("OpenRGB test %s:%s -> %s (%s)", host, port, ok, detail)
 
     # ------------------------------------------------------------------
     # About page
@@ -2410,7 +2854,12 @@ class RGBApp:
         self._page_header(
             page,
             "About",
-            "Built for a CLEVO A715XX / Acer Aspire A715-79G single-zone RGB keyboard.",
+            (
+                "Experimental 3-zone edition for supported CLEVO P650RS / P775 "
+                "keyboards. Single-zone hardware still works as a fallback."
+                if ZONE_EDITION
+                else "Built for a CLEVO A715XX / Acer Aspire A715-79G single-zone RGB keyboard."
+            ),
         )
         scroll = ScrollFrame(page, bg=BG)
         scroll.pack(fill="both", expand=True, padx=22, pady=(0, 16))
@@ -2439,7 +2888,12 @@ class RGBApp:
         tk.Label(
             hero,
             text=(
-                "A modern replacement for the original Python controller. It talks to "
+                "A modern replacement for the original Python controller. This edition "
+                "uses the CLEVO 3-zone WMI path to drive left, centre and right "
+                "independently, with a DLL/CLI fallback, WASAPI loopback audio sync, "
+                "three-zone screen sync, a tray menu and an installer-friendly EXE."
+                if ZONE_EDITION
+                else "A modern replacement for the original Python controller. It talks to "
                 "the InsydeDCHU DLL directly, keeps the UI responsive, and adds WASAPI "
                 "loopback audio sync, screen sync, a tray menu and a proper installer-friendly EXE."
             ),
@@ -2469,6 +2923,7 @@ class RGBApp:
         self.about_channel = self._info_row(hardware, "Channel")
         self.about_mode = self._info_row(hardware, "Engine mode")
         self.about_dll = self._info_row(hardware, "DLL")
+        self.about_wmi = self._info_row(hardware, "3-zone WMI")
         self.about_cli = self._info_row(hardware, "CLI fallback")
 
         engine_outer, engine = self._card(inner, fill="x", pady=(0, 10))
@@ -2477,10 +2932,15 @@ class RGBApp:
             engine,
             text=(
                 f"Official engine: {ENGINE_NAME} {ENGINE_VERSION}\n"
-                "Protocol: Insyde DCHU SetDCHU_Data (command 0x67)\n"
-                "Audio: WASAPI loopback via soundcard, with PyAudioWPatch and "
+                + (
+                    "3-zone protocol: CLEVO_GET.SetKBLED via WMI (CLEVOMOF.dll)\n"
+                    if ZONE_EDITION
+                    else "Protocol: Insyde DCHU SetDCHU_Data (command 0x67)\n"
+                )
+                + "Audio: WASAPI loopback via soundcard, with PyAudioWPatch and "
                 "sounddevice fallbacks\n"
                 "Screen: mss capture with salience-weighted vivid-colour sampling\n"
+                "Other RGB: optional OpenRGB SDK bridge on a background thread\n"
                 "Effects: rendered on a background thread at up to 30 FPS"
             ),
             bg=CARD,
@@ -2506,6 +2966,7 @@ class RGBApp:
                 "LapRGB by Gagan, built with AI pair-programming assistance from OpenCode.\n"
                 "DeviceIoControl/CppKeyboardColour for the official engine and reverse-engineering notes.\n"
                 "silent-ram/ClevoLEDKeyboardControl for the DCHU protocol reference.\n"
+                "jath03/openrgb-python for the optional OpenRGB SDK bridge.\n"
                 "soundcard, PyAudioWPatch, mss, Pillow and pystray for the supporting libraries."
             ),
             bg=CARD,
@@ -2522,7 +2983,7 @@ class RGBApp:
             support,
             text=(
                 "LapRGB is free and made in my spare time. If it has made your "
-                "keyboard setup better, you can buy me a coffee through GitHub "
+                "keyboard setup better, you can support it through GitHub "
                 "Sponsors. No pressure — nothing is blocked."
             ),
             bg=CARD,
@@ -2532,9 +2993,11 @@ class RGBApp:
             anchor="w",
             wraplength=720,
         ).pack(fill="x")
+        support_row = tk.Frame(support, bg=CARD)
+        support_row.pack(anchor="w", pady=(9, 0))
         self._button(
-            support, "Buy me a coffee on GitHub", self._open_support, "primary"
-        ).pack(anchor="w", pady=(9, 0))
+            support_row, "GitHub Sponsors", self._open_support, "primary"
+        ).pack(side="left")
 
     def _info_row(self, parent: tk.Widget, label: str) -> tk.Label:
         row = tk.Frame(parent, bg=CARD)
@@ -2599,6 +3062,7 @@ class RGBApp:
         self.settings.support_prompt_launches = min(
             1_000_000, self.settings.support_prompt_launches + 1
         )
+        self.rgb_sync.start()
         self._schedule_save()
         self._poll()
         self.root.after(12000, self._maybe_show_support_prompt)
@@ -2609,6 +3073,8 @@ class RGBApp:
                 mode = self.settings.last_mode
                 if mode == "solid":
                     self._start_solid(announce=False)
+                elif mode == "zones" and ZONE_EDITION:
+                    self._start_zones(self.settings.zone_colors, announce=False)
                 elif mode == "effect":
                     self._start_effect(self.settings.last_effect, announce=False)
                 elif mode == "audio":
@@ -2663,8 +3129,48 @@ class RGBApp:
                 parent=self.root,
             )
 
+    def _start_zones(
+        self,
+        colours: list[list[int]] | list[tuple[int, int, int]] | None = None,
+        announce: bool = True,
+    ) -> None:
+        if not ZONE_EDITION:
+            return
+        if colours is not None:
+            self.settings.set_zones(colours)
+            self._zone_rgb = [list(colour) for colour in self.settings.zone_colors]
+            for index, variable in enumerate(self._zone_hex_vars):
+                variable.set(hexc(self._zone_rgb[index]))
+            self._draw_zone_previews()
+        try:
+            self.audio.stop()
+            self.screen.stop()
+        except Exception:
+            log.exception("Could not stop audio/screen engines")
+        self.effects.start_zones(self.settings.zone_colors)
+        self._highlight_effect(None)
+        self._set_status("3-zone colours", SUCCESS)
+        self._schedule_save()
+        if (
+            announce
+            and not self.keyboard.available
+            and not self._warned_no_keyboard
+        ):
+            self._warned_no_keyboard = True
+            messagebox.showwarning(
+                "Keyboard engine",
+                "No keyboard engine is available.\n\n"
+                "For 3-zone hardware, install the CLEVO Control Center or register "
+                "CLEVOMOF.dll for WMI (see Settings and the README). The official "
+                "CLEVO_KeyboardColour.exe can also be used as a fallback.",
+                parent=self.root,
+            )
+
     def _start_effect(self, effect_id: str, announce: bool = True) -> None:
-        if effect_id not in EFFECT_BY_ID:
+        catalog = dict(EFFECT_BY_ID)
+        if ZONE_EDITION:
+            catalog.update(ZONE_EFFECT_BY_ID)
+        if effect_id not in catalog:
             log.warning("Unknown effect selected: %s", effect_id)
             return
         try:
@@ -2674,7 +3180,7 @@ class RGBApp:
             log.exception("Could not stop audio/screen engines")
         self.effects.start_effect(effect_id)
         self._highlight_effect(effect_id)
-        label = EFFECT_BY_ID[effect_id]["label"]
+        label = catalog[effect_id]["label"]
         self._set_status(f"Effect · {label}", ACCENT)
         if effect_id == "typing" and not self.hooks.keyboard.available:
             if announce:
@@ -2774,7 +3280,12 @@ class RGBApp:
 
     def _stop_all(self) -> None:
         try:
-            color = tuple(self.effects.snapshot().get("color", (0, 0, 0)))
+            snapshot = self.effects.snapshot()
+            zones = snapshot.get("zones") or []
+            if zones:
+                self.settings.set_zones(zones)
+                self._zone_rgb = [list(zone) for zone in zones]
+            color = tuple(snapshot.get("color", (0, 0, 0)))
             if sum(color) > 0:
                 self.settings.set_rgb(color)
                 self._set_solid_rgb(color)
@@ -2880,6 +3391,10 @@ class RGBApp:
         except Exception:
             log.exception("Error stopping screen")
         try:
+            self.rgb_sync.stop()
+        except Exception:
+            log.exception("Error stopping OpenRGB bridge")
+        try:
             self.hooks.stop()
         except Exception:
             log.exception("Error stopping hooks")
@@ -2944,6 +3459,9 @@ class RGBApp:
                 self._set_solid_rgb(payload)
             self.show_page("solid", save=False)
             self._start_solid()
+        elif action == "zones" and ZONE_EDITION:
+            self.show_page("zones", save=False)
+            self._start_zones(self.settings.zone_colors)
         elif action == "effect" and isinstance(payload, str):
             self.show_page("effects", save=False)
             self._start_effect(payload)
@@ -3013,8 +3531,8 @@ class RGBApp:
             inner,
             text=(
                 "LapRGB is free and made in my spare time. If it has made your "
-                "keyboard setup better, you can buy me a coffee on GitHub. "
-                "No pressure — nothing is blocked."
+                "keyboard setup better, you can buy me a coffee through GitHub "
+                "Sponsors. No pressure — nothing is blocked."
             ),
             bg=CARD,
             fg=MUTED,
@@ -3026,7 +3544,7 @@ class RGBApp:
 
         row = tk.Frame(inner, bg=CARD)
         row.pack(fill="x")
-        self._button(row, "Buy me a coffee", self._open_support, "primary").pack(side="left")
+        self._button(row, "GitHub", self._open_support, "primary").pack(side="left")
         self._button(row, "Maybe later", self._snooze_support, "ghost").pack(
             side="left", padx=(6, 0)
         )
@@ -3109,8 +3627,14 @@ class RGBApp:
             effect_id = str(snap.get("effect_id", ""))
             self._highlight_effect(effect_id)
             effect = EFFECT_BY_ID.get(effect_id, {})
+            if not effect:
+                effect = ZONE_EFFECT_BY_ID.get(effect_id, {})
             self.now_title.configure(text=effect.get("label", "Effect"))
             self.now_sub.configure(text=effect.get("desc", ""))
+        elif mode == "zones":
+            self._highlight_effect(None)
+            self.now_title.configure(text="3-Zone Colours")
+            self.now_sub.configure(text="Holding independent left, centre and right colours.")
         elif mode == "audio":
             self._highlight_effect(None)
             self.now_title.configure(text="Audio Sync")
@@ -3187,6 +3711,7 @@ class RGBApp:
         engine_mode = status.get("mode", "none")
         engine_label = {
             "direct": "DLL direct",
+            "wmi": "3-zone WMI",
             "cli": "Official CLI",
             "none": "Not available",
         }.get(engine_mode, str(engine_mode))
@@ -3199,6 +3724,25 @@ class RGBApp:
                 text=f"Engine: {engine_label}",
                 fg=DANGER if engine_mode == "none" else DIM,
             )
+
+        try:
+            sync = self.rgb_sync.status()
+            state = str(sync.get("state", "disabled"))
+            if not sync.get("enabled"):
+                text = "OpenRGB sync is off."
+                colour = MUTED
+            elif state == "connected":
+                text = str(sync.get("detail", "OpenRGB connected."))
+                colour = SUCCESS
+            elif state in {"error", "unavailable"}:
+                text = str(sync.get("detail", "OpenRGB error."))
+                colour = DANGER
+            else:
+                text = str(sync.get("detail", "Waiting for OpenRGB…"))
+                colour = WARNING
+            self.openrgb_status_label.configure(text=text, fg=colour)
+        except Exception:
+            pass
 
     # ------------------------------------------------------------------
     # Settings persistence / info
@@ -3240,20 +3784,28 @@ class RGBApp:
                 )
             )
             available = self.keyboard.available
+            missing_hint = (
+                "check CLEVOMOF.dll / WMI registration or InsydeDCHU.dll"
+                if ZONE_EDITION
+                else "check InsydeDCHU.dll"
+            )
             self.solid_engine_info.configure(
                 text=(
                     f"Engine: {status.get('mode', 'none')}  ·  v{ENGINE_VERSION}"
                     if available
-                    else "Engine not available — check InsydeDCHU.dll"
+                    else f"Engine not available — {missing_hint}"
                 ),
                 fg=MUTED if available else DANGER,
             )
+            wmi_detail = str(status.get("wmi_detail") or "not detected")
             self.engine_info_label.configure(
                 text=(
                     f"Active: {status.get('mode', 'none')}  ·  "
                     f"Direct DLL {'available' if status.get('direct') else 'missing'}  ·  "
+                    f"3-zone WMI {'available' if status.get('wmi') else 'missing'}  ·  "
                     f"CLI {'available' if status.get('cli') else 'missing'}\n"
                     f"DLL: {status.get('dll_path') or '—'}\n"
+                    f"3-zone: {wmi_detail}\n"
                     f"CLI: {status.get('cli_path') or '—'}"
                 )
             )
@@ -3262,7 +3814,33 @@ class RGBApp:
             self.about_channel.configure(text=info.channel)
             self.about_mode.configure(text=str(status.get("mode", "none")))
             self.about_dll.configure(text=status.get("dll_path") or "not found")
+            self.about_wmi.configure(text=wmi_detail)
             self.about_cli.configure(text=status.get("cli_path") or "not found")
+            if hasattr(self, "zones_hw_note"):
+                if status.get("wmi") and info.keyboard_type != "single":
+                    note = (
+                        "3-zone WMI is available. The three colour pickers below "
+                        "control the keyboard's left, centre and right zones."
+                    )
+                elif info.keyboard_type == "triple":
+                    note = (
+                        "3-zone keyboard detected, but the WMI path is not ready. "
+                        "Install the CLEVO Control Center or register CLEVOMOF.dll; "
+                        "the app will fall back to the official CLI if present."
+                    )
+                elif info.keyboard_type == "single":
+                    note = (
+                        "This laptop reports a single-zone keyboard. The 3-zone "
+                        "controls will be averaged to one colour. This edition is "
+                        "intended for supported 3-zone CLEVO models."
+                    )
+                else:
+                    note = (
+                        "The model was not recognised and the CLEVO WMI path is not "
+                        "ready. Install the CLEVO Control Center or register "
+                        "CLEVOMOF.dll; the app will fall back to the DLL/CLI path."
+                    )
+                self.zones_hw_note.configure(text=note)
         except Exception:
             log.exception("Could not update keyboard info labels")
 

@@ -13,11 +13,12 @@ import subprocess
 import sys
 from pathlib import Path
 
+from .constants import STARTUP_TASK_NAME
 from .log import get_logger
 
 log = get_logger("startup")
 
-TASK_NAME = "LapRGB"
+TASK_NAME = STARTUP_TASK_NAME
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 
 

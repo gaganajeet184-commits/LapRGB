@@ -15,6 +15,7 @@ import re
 import subprocess
 import threading
 import time
+import winreg
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable
@@ -26,6 +27,7 @@ from .constants import (
     ENGINE_VERSION,
     SINGLE_ZONE_MODELS,
     TRIPLE_ZONE_MODELS,
+    ZONE_EDITION,
     resource_path,
 )
 from .log import get_logger
@@ -239,6 +241,195 @@ class DCHUKeyboard:
         return self.send_raw(args) == DCHU_OK
 
 
+class WMIKeyboard:
+    """Direct CLEVO WMI path for 3-zone keyboards.
+
+    The upstream engine sends a ``Data`` value to the ``SetKBLED`` method on
+    the ``CLEVO_GET`` WMI class.  Each zone is addressed separately:
+
+        (zone << 24) | (blue << 16) | (red << 8) | green
+
+    Zone values are 0xF0 (left), 0xF1 (middle), 0xF2 (right).  This is the
+    same protocol used by the official engine's ``colours`` command.
+
+    The 3-zone WMI interface depends on CLEVOMOF.dll being registered in
+    ``HKLM\\SYSTEM\\CurrentControlSet\\Services\\WmiAcpi``.  We deliberately do
+    not modify that registry key automatically; the app explains the
+    prerequisite instead.  Many laptops already have it from the vendor's
+    Control Center installation.
+    """
+
+    WMI_NAMESPACE = r"root\wmi"
+    WMI_CLASS = "CLEVO_GET"
+    WMI_METHOD = "SetKBLED"
+    MOF_REG_KEY = r"SYSTEM\CurrentControlSet\Services\WmiAcpi"
+    MOF_REG_VALUE = "MofImagePath"
+    ZONE_CODES = (ZONE_LEFT, ZONE_MID, ZONE_RIGHT)
+
+    def __init__(self) -> None:
+        self.available = False
+        self.path: Path | None = None
+        self.detail = "pywin32 is not installed"
+        self._object = None
+        self._method = None
+        self._in_params = None
+        self._data_property = None
+        self._thread_id: int | None = None
+        self._lock = threading.RLock()
+        self._last_zones: tuple[tuple[int, int, int], ...] | None = None
+        self._last_send = 0.0
+        self._load()
+
+    @classmethod
+    def mof_path(cls) -> Path:
+        system_root = Path(os.environ.get("SystemRoot", r"C:\Windows"))
+        return system_root / "SysWOW64" / "clevomof.dll"
+
+    @classmethod
+    def registered_mof_path(cls) -> str:
+        try:
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, cls.MOF_REG_KEY) as key:
+                value, _kind = winreg.QueryValueEx(key, cls.MOF_REG_VALUE)
+                return str(value or "")
+        except OSError:
+            return ""
+
+    @classmethod
+    def prerequisite_status(cls) -> tuple[bool, str]:
+        """Return (ready, explanation) without sending any hardware command."""
+        try:
+            import win32com.client  # noqa: F401
+        except Exception:
+            return False, "pywin32 is not installed"
+
+        registered = cls.registered_mof_path()
+        expected = cls.mof_path()
+        if not registered:
+            return (
+                False,
+                "CLEVOMOF.dll is not registered. Install the CLEVO Control Center "
+                "or register the bundled CLEVOMOF.dll for WMI (see README).",
+            )
+        normalised = registered.replace("/", "\\").lower()
+        if "syswow64\\clevomof.dll" not in normalised:
+            return (
+                False,
+                f"WmiAcpi MofImagePath points to {registered!r}; it must point to "
+                r"C:\Windows\SysWOW64\clevomof.dll.",
+            )
+        if not expected.exists():
+            return (
+                False,
+                f"{expected} is missing. Install the CLEVO Control Center or copy "
+                "the bundled CLEVOMOF.dll there as an administrator.",
+            )
+        return True, registered
+
+    def _load(self) -> None:
+        ready, detail = self.prerequisite_status()
+        if not ready:
+            self.detail = detail
+            log.info("3-zone WMI unavailable: %s", detail)
+            return
+        if self._connect():
+            self.path = self.mof_path()
+            self.available = True
+            self.detail = detail
+            log.info("3-zone WMI available (MOF=%s)", detail)
+        else:
+            self.detail = "CLEVO_GET WMI class is not available"
+
+    def _connect(self) -> bool:
+        try:
+            import pythoncom
+            import win32com.client
+
+            pythoncom.CoInitialize()
+            locator = win32com.client.Dispatch("WbemScripting.SWbemLocator")
+            service = locator.ConnectServer(".", self.WMI_NAMESPACE)
+            obj = service.Get(self.WMI_CLASS)
+            method = obj.Methods_(self.WMI_METHOD)
+            in_params = method.InParameters.SpawnInstance_()
+            self._object = obj
+            self._method = method
+            self._in_params = in_params
+            self._data_property = in_params.Properties_.Item("Data")
+            self._thread_id = threading.get_ident()
+            return True
+        except Exception as exc:
+            self._object = None
+            self._method = None
+            self._in_params = None
+            self._data_property = None
+            self._thread_id = None
+            log.warning("Could not access %s WMI class: %s", self.WMI_CLASS, exc)
+            return False
+
+    def _ensure_object(self) -> bool:
+        with self._lock:
+            if self._object is not None and self._thread_id == threading.get_ident():
+                return True
+            # COM objects are apartment/thread-affine.  The effect thread is
+            # the normal caller, but a reconnect from the UI thread must build
+            # its own object rather than reusing one from another thread.
+            return self._connect()
+
+    def send_raw(self, code: int) -> bool:
+        """Send one raw 32-bit SetKBLED value."""
+        with self._lock:
+            if not self.available or not self._ensure_object():
+                return False
+            try:
+                self._data_property.Value = int(code) & 0xFFFFFFFF
+                self._object.ExecMethod_(self.WMI_METHOD, self._in_params)
+                return True
+            except Exception as exc:
+                self.detail = f"SetKBLED failed: {exc}"
+                log.warning("SetKBLED failed: %s", exc)
+                self._object = None
+                self._method = None
+                self._in_params = None
+                self._data_property = None
+                self._thread_id = None
+                return False
+
+    @staticmethod
+    def _pack(zone: int, colour: tuple[int, int, int]) -> int:
+        r, g, b = (max(0, min(255, int(channel))) for channel in colour[:3])
+        # The upstream engine calls this layout B8R8G8.
+        return ((zone & 0xFF) << 24) | (b << 16) | (r << 8) | g
+
+    def set_colours(
+        self, colours: Iterable[tuple[int, int, int]], force: bool = False
+    ) -> bool:
+        values = [tuple(int(c) for c in colour[:3]) for colour in colours]  # type: ignore[index]
+        if len(values) != 3:
+            return False
+        now = time.perf_counter()
+        key = tuple(values)  # type: ignore[assignment]
+        with self._lock:
+            if not force and key == self._last_zones and now - self._last_send < 0.5:
+                return True
+        ok = True
+        for zone, colour in zip(self.ZONE_CODES, values):
+            if not self.send_raw(self._pack(zone, colour)):
+                ok = False
+                break
+        if ok:
+            with self._lock:
+                self._last_zones = key  # type: ignore[assignment]
+                self._last_send = time.perf_counter()
+        return ok
+
+    def set_colour(self, r: int, g: int, b: int, force: bool = False) -> bool:
+        return self.set_colours([(r, g, b)] * 3, force=force)
+
+    def set_power(self, on: bool) -> bool:
+        # There is no separate power method in the protocol.  Black is the
+        # portable way to switch a 3-zone keyboard off.
+        return self.set_colours([(0, 0, 0)] * 3, force=True) if not on else True
+
+
 class CLIKeyboard:
     """Fallback using the official CLEVO_KeyboardColour.exe."""
 
@@ -338,15 +529,27 @@ class KeyboardController:
         self.settings = settings
         self.info = detect_keyboard_info(settings)
         self.direct = DCHUKeyboard()
+        # The 3-zone build also probes WMI when model detection is unknown;
+        # some supported CLEVO models share subsystem IDs with other machines.
+        self.wmi = (
+            WMIKeyboard()
+            if (
+                self.info.keyboard_type == "triple"
+                or (ZONE_EDITION and self.info.keyboard_type != "single")
+                or force_mode == "wmi"
+            )
+            else None
+        )
         self.cli = CLIKeyboard()
         self._lock = threading.RLock()
         self._last_rgb: tuple[int, int, int] | None = None
         self._last_error = ""
         self._mode = self._choose_mode(force_mode or settings.color_engine)
         log.info(
-            "Keyboard controller mode=%s direct=%s cli=%s",
+            "Keyboard controller mode=%s direct=%s wmi=%s cli=%s",
             self._mode,
             self.direct.available,
+            bool(self.wmi and self.wmi.available),
             self.cli.available,
         )
 
@@ -354,12 +557,31 @@ class KeyboardController:
         if preferred == "cli":
             return "cli" if self.cli.available else "none"
         if preferred == "direct":
-            return "direct" if self.direct.available else ("cli" if self.cli.available else "none")
-        # auto
-        if self.info.channel == "wmi":
+            if self.direct.available:
+                return "direct"
+            if self.wmi is not None and self.wmi.available:
+                return "wmi"
             return "cli" if self.cli.available else "none"
+        if preferred == "wmi":
+            if self.wmi is not None and self.wmi.available:
+                return "wmi"
+            if self.direct.available:
+                return "direct"
+            return "cli" if self.cli.available else "none"
+        # auto: use the protocol that matches the detected keyboard first.
+        if self.info.channel == "wmi" and self.wmi is not None and self.wmi.available:
+            return "wmi"
+        if (
+            ZONE_EDITION
+            and self.info.keyboard_type != "single"
+            and self.wmi is not None
+            and self.wmi.available
+        ):
+            return "wmi"
         if self.direct.available:
             return "direct"
+        if self.wmi is not None and self.wmi.available:
+            return "wmi"
         return "cli" if self.cli.available else "none"
 
     @property
@@ -373,6 +595,17 @@ class KeyboardController:
     @property
     def is_direct(self) -> bool:
         return self._mode == "direct"
+
+    @property
+    def supports_zones(self) -> bool:
+        """True when per-zone colours can be sent on the active path."""
+        if self.info.keyboard_type == "triple":
+            return True
+        return bool(
+            self._mode == "wmi"
+            and self.wmi is not None
+            and self.wmi.available
+        )
 
     @property
     def last_error(self) -> str:
@@ -398,6 +631,26 @@ class KeyboardController:
                     self._last_rgb = rgb
                     return True
 
+            if self._mode == "wmi":
+                ok = bool(self.wmi and self.wmi.set_colour(*rgb))
+                if ok:
+                    self._last_rgb = rgb
+                    return True
+                self._last_error = (
+                    self.wmi.detail if self.wmi is not None else "3-zone WMI failed"
+                )
+                log.warning("3-zone WMI colour failed: %s", self._last_error)
+                if self.cli.available:
+                    self._mode = "cli"
+                else:
+                    self._mode = "none"
+                # Fall through to the CLI path below if available.
+                if self._mode == "cli":
+                    ok = self.cli.set_colour(*rgb)
+                    if ok:
+                        self._last_rgb = rgb
+                        return True
+
             if self._mode == "cli":
                 ok = self.cli.set_colour(*rgb)
                 if ok:
@@ -411,9 +664,25 @@ class KeyboardController:
     def apply_zones(self, zones: list[tuple[int, int, int]]) -> bool:
         if not zones:
             return False
-        if self.info.keyboard_type == "triple" and self._mode == "cli":
-            return self.cli.set_colours(zones)
-        # Single-zone hardware: average the requested zones.
+        if self._mode == "wmi" and self.wmi is not None and self.wmi.available:
+            ok = self.wmi.set_colours(zones)
+            if ok:
+                return True
+            self._last_error = self.wmi.detail
+            log.warning("3-zone WMI failed: %s", self._last_error)
+            if self.cli.available:
+                self._mode = "cli"
+            else:
+                self._mode = "none"
+                return False
+        if self._mode == "cli" and self.info.keyboard_type == "triple":
+            ok = self.cli.set_colours(zones)
+            if not ok:
+                self._last_error = "3-zone CLI colour command failed"
+            return ok
+        # Single-zone hardware, an unknown fallback or a mode that only has the
+        # averaged path: average the requested zones so the app still produces
+        # sensible light.
         r = sum(z[0] for z in zones) // len(zones)
         g = sum(z[1] for z in zones) // len(zones)
         b = sum(z[2] for z in zones) // len(zones)
@@ -439,8 +708,20 @@ class KeyboardController:
                         self._last_rgb = (0, 0, 0)
                     return ok
                 return self.direct.set_rgb(0, 0, 255)
+            if self._mode == "wmi":
+                if self.wmi is not None and self.wmi.available:
+                    if not on:
+                        ok = self.wmi.set_power(False)
+                        if ok:
+                            self._last_rgb = (0, 0, 0)
+                        return ok
+                    return True
+                return False
             if self._mode == "cli":
-                return self.cli.power(on)
+                ok = self.cli.power(on)
+                if ok and not on:
+                    self._last_rgb = (0, 0, 0)
+                return ok
         return False
 
     def set_theme(self, name: str, speed: int | None = None) -> bool:
@@ -459,6 +740,8 @@ class KeyboardController:
             "mode": self._mode,
             "available": self.available,
             "direct": self.direct.available,
+            "wmi": bool(self.wmi and self.wmi.available),
+            "wmi_detail": self.wmi.detail if self.wmi is not None else "",
             "cli": self.cli.available,
             "model_id": self.info.model_id_hex,
             "model_name": self.info.model_name,

@@ -6,12 +6,24 @@ import os
 import sys
 from pathlib import Path
 
-APP_NAME = "LapRGB"
-APP_VERSION = "2.0.0"
-APP_TAGLINE = "Single-zone RGB keyboard control for CLEVO / Tongfang laptops"
+# The source tree produces two editions.  The 3-zone entry point sets
+# LAPRGB_EDITION=3zone before importing this module, so the single-zone build
+# keeps its original data folder and startup task.
+_EDITION_RAW = os.environ.get("LAPRGB_EDITION", "single").strip().lower()
+ZONE_EDITION = _EDITION_RAW in {"3", "3zone", "triple", "multi", "multizone"}
+APP_NAME = "LapRGB 3-Zone" if ZONE_EDITION else "LapRGB"
+APP_VERSION = "2.1.0"
+APP_TAGLINE = (
+    "Three-zone RGB keyboard control for CLEVO / Tongfang laptops"
+    if ZONE_EDITION
+    else "Single-zone RGB keyboard control for CLEVO / Tongfang laptops"
+)
+SINGLE_INSTANCE_NAME = "LapRGB_3Zone_SingleInstance" if ZONE_EDITION else "LapRGB_SingleInstance"
+STARTUP_TASK_NAME = "LapRGB 3-Zone" if ZONE_EDITION else "LapRGB"
+TRAY_ICON_ID = "laprgb-3zone" if ZONE_EDITION else "laprgb"
 
 ENGINE_NAME = "CLEVO Keyboard Colour"
-ENGINE_VERSION = "1.26.1126"
+ENGINE_VERSION = "1.26.1208"
 ENGINE_REPO = "https://github.com/DeviceIoControl/CppKeyboardColour"
 ENGINE_RELEASES = ENGINE_REPO + "/releases/latest"
 
@@ -34,7 +46,7 @@ if _data_override:
     DATA_DIR = Path(_data_override)
 else:
     _data_root = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
-    DATA_DIR = Path(_data_root) / "LapRGB"
+    DATA_DIR = Path(_data_root) / ("LapRGB3Zone" if ZONE_EDITION else "LapRGB")
 LOG_DIR = DATA_DIR / "logs"
 SETTINGS_FILE = DATA_DIR / "settings.json"
 DIAGNOSTICS_FILE = DATA_DIR / "diagnostics.txt"
@@ -254,6 +266,72 @@ EFFECTS: list[dict] = [
 
 EFFECT_BY_ID = {effect["id"]: effect for effect in EFFECTS}
 
+# Effects that drive the left, middle and right lighting zones independently.
+# These are only shown by the 3-zone edition.  The upstream CLEVO engine
+# supports three zones, not per-key lighting.
+ZONE_EFFECTS: list[dict] = [
+    {
+        "id": "zone_breathe",
+        "label": "3-Zone Breathe",
+        "desc": "Each zone breathes on its own colour with a slight phase offset.",
+        "category": "3-Zone",
+        "dynamic": True,
+    },
+    {
+        "id": "zone_rainbow",
+        "label": "3-Zone Rainbow",
+        "desc": "A continuous rainbow spread across left, centre and right.",
+        "category": "3-Zone",
+        "dynamic": True,
+    },
+    {
+        "id": "zone_wave",
+        "label": "3-Zone Wave",
+        "desc": "A rolling hue wave that travels from left to right.",
+        "category": "3-Zone",
+        "dynamic": True,
+    },
+    {
+        "id": "zone_police",
+        "label": "3-Zone Police",
+        "desc": "Red and blue alternate at the edges with a white centre.",
+        "category": "3-Zone",
+        "dynamic": True,
+    },
+    {
+        "id": "zone_aurora",
+        "label": "3-Zone Aurora",
+        "desc": "Green, cyan and violet curtains drift across the zones.",
+        "category": "3-Zone",
+        "dynamic": True,
+    },
+    {
+        "id": "zone_sunset",
+        "label": "3-Zone Sunset",
+        "desc": "Pink, orange and red zones with a slow breathing pulse.",
+        "category": "3-Zone",
+        "dynamic": True,
+    },
+    {
+        "id": "zone_ocean",
+        "label": "3-Zone Ocean",
+        "desc": "Deep blue, cyan and sea-green rolling bands.",
+        "category": "3-Zone",
+        "dynamic": True,
+    },
+    {
+        "id": "zone_sakura",
+        "label": "3-Zone Sakura",
+        "desc": "Sakura pink, violet and soft magenta across the keyboard.",
+        "category": "3-Zone",
+        "dynamic": True,
+    },
+]
+
+ZONE_EFFECT_BY_ID = {effect["id"]: effect for effect in ZONE_EFFECTS}
+ZONE_LABELS = ("Left", "Centre", "Right")
+PER_KEY_SUPPORTED = False
+
 AUDIO_STYLES = [
     ("adaptive", "Adaptive (recommended)", "Dominant band chooses red/orange, green/cyan or blue/violet/pink; kicks force red; timbre shifts the shade; rare full-band impacts snap 0→4; strong bass drops step 4→3→2→1→4; a rare high-frequency trigger holds white for as long as the high layer lasts."),
     ("spectrum", "Frequency", "Colour moves smoothly with the music at a steady brightness. Beat pop is optional."),
@@ -269,6 +347,25 @@ SCREEN_MODES = [
     ("dominant", "Prominent colour", "First uses a large bright colour (at least ~0.5% of the frame); if there is none, uses the largest muted object and ignores near-white walls. Tiny logos are ignored. A nearly black black/white scene turns off for full black or uses a low white level for subtitles/highlights."),
 ]
 
+if ZONE_EDITION:
+    AUDIO_STYLES.insert(
+        1,
+        (
+            "zones",
+            "3-Zone Bands",
+            "Bass drives the left zone, mids the centre and highs the right zone. "
+            "Each zone keeps its own colour, so the keyboard shows three colours at once.",
+        ),
+    )
+    SCREEN_MODES.append(
+        (
+            "zones",
+            "Three screen zones",
+            "Samples the left, centre and right thirds of the screen separately and sends "
+            "each colour to the matching keyboard zone. Tiny logos are ignored in each third.",
+        )
+    )
+
 SINGLE_ZONE_MODELS: dict[int, str] = {
     0xA550: "CLEVO NP50RXX Series",
     0x5015: "CLEVO NH70XX Series",
@@ -283,6 +380,7 @@ SINGLE_ZONE_MODELS: dict[int, str] = {
     0x2566: "CLEVO V175RXX Series",
     0x2564: "CLEVO V265RXX Series",
     0x0156: "CLEVO NP70RXX Series",
+    0xA552: "CLEVO NP70RXX Series (newer revision)",
     0x8535: "CLEVO W230SXX Series",
     0x0255: "CLEVO V370EXX Series",
     0x015A: "CLEVO V150RXX Series",

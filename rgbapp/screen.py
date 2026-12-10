@@ -261,7 +261,7 @@ class ScreenEngine:
                 self._extract(pixels[:, third : 2 * third]),
                 self._extract(pixels[:, 2 * third :]),
             ]
-            color = _average([z[0] for z in zones])
+            color = _average(zones)
             luma = _luma(color)
             return color, zones, luma
 
@@ -321,6 +321,10 @@ class ScreenEngine:
                         )
                         for i in range(3)
                     ]
+            else:
+                # A dark frame or a switch back to single-colour mode must not
+                # leave stale zone colours in the snapshot.
+                self._zones = None
             self._state.color = self._color  # type: ignore[assignment]
             self._state.zones = list(self._zones or [])
             self._state.luma = luma

@@ -1,4 +1,4 @@
-"""Persistent application settings stored as JSON in %LOCALAPPDATA%\\LapRGB."""
+"""Persistent settings stored as JSON in the selected edition's data folder."""
 
 from __future__ import annotations
 
@@ -10,7 +10,13 @@ from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 from typing import Any
 
-from .constants import DATA_DIR, SETTINGS_FILE
+from .constants import (
+    DATA_DIR,
+    EFFECT_BY_ID,
+    SETTINGS_FILE,
+    ZONE_EDITION,
+    ZONE_EFFECT_BY_ID,
+)
 from .log import get_logger
 
 log = get_logger("settings")
@@ -20,9 +26,14 @@ log = get_logger("settings")
 class Settings:
     # Appearance / current state
     solid_color: list[int] = field(default_factory=lambda: [0, 120, 255])
+    # 3-zone edition only.  Kept in the shared settings schema so switching
+    # between builds never loses the selected zone colours.
+    zone_colors: list[list[int]] = field(
+        default_factory=lambda: [[255, 0, 0], [0, 255, 64], [0, 0, 255]]
+    )
     brightness: int = 100
     speed: int = 100
-    last_mode: str = "solid"          # solid | effect | audio | screen | off
+    last_mode: str = "solid"          # solid | zones | effect | audio | screen | off
     last_effect: str = "breathe"
     last_page: str = "solid"
     window_geometry: str = ""
@@ -62,11 +73,17 @@ class Settings:
     idle_off_minutes: int = 15
 
     # Engine
-    color_engine: str = "auto"        # auto | direct | cli
+    color_engine: str = "auto"        # auto | direct | wmi | cli
     check_updates: bool = True
     cached_model_id: str = ""
     cached_model_name: str = ""
     cached_keyboard_type: str = ""
+
+    # Optional OpenRGB SDK bridge.  The user must run OpenRGB and enable its
+    # SDK server; LapRGB does not install or control OpenRGB itself.
+    openrgb_sync: bool = False
+    openrgb_host: str = "127.0.0.1"
+    openrgb_port: int = 6742
 
     # Support prompt.  Kept deliberately quiet: no first-run popup, no
     # repeated nagging, and a permanent opt-out.
@@ -75,13 +92,14 @@ class Settings:
     support_prompt_disabled: bool = False
 
     # Internal
-    schema: int = 2
+    schema: int = 3
 
     def __post_init__(self) -> None:
         self.normalise()
 
     def normalise(self) -> None:
         self.solid_color = _clamp_rgb(self.solid_color)
+        self.zone_colors = _clamp_zone_colors(self.zone_colors)
         self.brightness = _clamp_int(self.brightness, 0, 100, 100)
         self.speed = _clamp_int(self.speed, 10, 300, 100)
         self.audio_sensitivity = _clamp_int(self.audio_sensitivity, 10, 300, 100)
@@ -106,19 +124,45 @@ class Settings:
         except (TypeError, ValueError):
             self.support_prompt_next_at = 0.0
         self.support_prompt_disabled = bool(self.support_prompt_disabled)
-        if self.audio_style not in {"adaptive", "spectrum", "beat", "both", "pulse", "vu", "rainbow", "classic"}:
+        audio_styles = {
+            "adaptive",
+            "spectrum",
+            "beat",
+            "both",
+            "pulse",
+            "vu",
+            "rainbow",
+            "classic",
+        }
+        if ZONE_EDITION:
+            audio_styles.add("zones")
+        if self.audio_style not in audio_styles:
             self.audio_style = "adaptive"
-        # Screen sync has one rule now: the most prominent vivid colour.
-        # Older "ambient" or "zones" settings are migrated instead of blending
-        # colours; this keyboard is single-zone.
-        if self.screen_mode != "dominant":
+        # The single-zone edition keeps one screen colour.  The 3-zone edition
+        # can sample the left/centre/right thirds of the frame separately.
+        if ZONE_EDITION:
+            if self.screen_mode not in {"dominant", "zones"}:
+                self.screen_mode = "dominant"
+        elif self.screen_mode != "dominant":
             self.screen_mode = "dominant"
         if self.screen_colour_mode not in {"nearest", "exact"}:
             self.screen_colour_mode = "nearest"
-        if self.color_engine not in {"auto", "direct", "cli"}:
+        if self.color_engine not in {"auto", "direct", "wmi", "cli"}:
             self.color_engine = "auto"
-        if self.last_mode not in {"solid", "effect", "audio", "screen", "off"}:
+        self.openrgb_sync = bool(self.openrgb_sync)
+        self.openrgb_host = str(self.openrgb_host or "127.0.0.1").strip()
+        if not self.openrgb_host:
+            self.openrgb_host = "127.0.0.1"
+        self.openrgb_port = _clamp_int(self.openrgb_port, 1, 65535, 6742)
+        allowed_modes = {"solid", "effect", "audio", "screen", "off"}
+        if ZONE_EDITION:
+            allowed_modes.add("zones")
+        if self.last_mode not in allowed_modes:
             self.last_mode = "solid"
+        if self.last_effect not in EFFECT_BY_ID and not (
+            ZONE_EDITION and self.last_effect in ZONE_EFFECT_BY_ID
+        ):
+            self.last_effect = "breathe"
         # Migrate the old on/off typing flag.  "always" is the same-colour
         # brightness mode; "on" is the classic white flash.
         if self.typing_mode not in {"off", "on", "always"}:
@@ -131,6 +175,9 @@ class Settings:
 
     def set_rgb(self, rgb: tuple[int, int, int] | list[int]) -> None:
         self.solid_color = _clamp_rgb(rgb)
+
+    def set_zones(self, colours: list[list[int]] | list[tuple[int, int, int]]) -> None:
+        self.zone_colors = _clamp_zone_colors(colours)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -158,6 +205,17 @@ def _clamp_rgb(value: Any) -> list[int]:
         return [max(0, min(255, r)), max(0, min(255, g)), max(0, min(255, b))]
     except (TypeError, ValueError, IndexError):
         return [0, 120, 255]
+
+
+def _clamp_zone_colors(value: Any) -> list[list[int]]:
+    defaults = [[255, 0, 0], [0, 255, 64], [0, 0, 255]]
+    try:
+        colours = [_clamp_rgb(colour) for colour in value[:3]]
+    except (TypeError, ValueError, IndexError):
+        return defaults
+    while len(colours) < 3:
+        colours.append(defaults[len(colours)])
+    return colours
 
 
 class SettingsStore:

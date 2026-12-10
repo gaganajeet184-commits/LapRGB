@@ -15,17 +15,29 @@ from PyInstaller.utils.hooks import collect_all
 
 ROOT = Path(SPECPATH)
 
-datas = [(str(ROOT / "assets" / "app.ico"), "assets")]
+datas = [
+    (str(ROOT / "assets" / "app.ico"), "assets"),
+]
 binaries = []
 hiddenimports = [
     "pystray._win32",
     "PIL._tkinter_finder",
     "mss.windows",
+    "win32com.client",
+    "pythoncom",
+    "pywintypes",
 ]
 
 # These packages use ctypes/extension modules or load data files at runtime.
 # collect_all keeps their binaries and submodules together in the one-file EXE.
-for package in ("soundcard", "pyaudiowpatch", "sounddevice", "mss", "pystray"):
+for package in (
+    "soundcard",
+    "pyaudiowpatch",
+    "sounddevice",
+    "mss",
+    "pystray",
+    "openrgb",
+):
     pkg_datas, pkg_binaries, pkg_hidden = collect_all(package)
     datas += pkg_datas
     binaries += pkg_binaries
@@ -36,7 +48,6 @@ for name in (
     "InsydeDCHU.dll",
     "CLEVOMOF.dll",
     "CLEVO_KeyboardColour.exe",
-    "GetProductID64.dll",
 ):
     path = ROOT / name
     if path.exists():

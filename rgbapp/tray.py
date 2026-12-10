@@ -8,7 +8,7 @@ from typing import Callable
 
 from PIL import Image, ImageDraw
 
-from .constants import APP_NAME
+from .constants import APP_NAME, ZONE_EDITION
 from .log import get_logger
 
 log = get_logger("tray")
@@ -151,7 +151,7 @@ class TrayIcon:
         def solid(label, rgb):
             return item(label, "solid", rgb)
 
-        effects = Menu(
+        effect_items = [
             item("Breathe", "effect", "breathe"),
             item("Colour Transform", "effect", "colourtransform"),
             item("Heartbeat", "effect", "heartbeat"),
@@ -160,7 +160,16 @@ class TrayIcon:
             item("Aurora", "effect", "aurora"),
             item("Police", "effect", "police"),
             item("Party", "effect", "party"),
-        )
+        ]
+        if ZONE_EDITION:
+            effect_items += [
+                Menu.SEPARATOR,
+                item("3-Zone Rainbow", "effect", "zone_rainbow"),
+                item("3-Zone Wave", "effect", "zone_wave"),
+                item("3-Zone Aurora", "effect", "zone_aurora"),
+                item("3-Zone Ocean", "effect", "zone_ocean"),
+            ]
+        effects = Menu(*effect_items)
         colours = Menu(
             solid("Red", (255, 0, 0)),
             solid("Green", (0, 255, 64)),
@@ -170,17 +179,22 @@ class TrayIcon:
             solid("Warm White", (255, 214, 170)),
             solid("Electric Blue", (0, 120, 255)),
         )
-        return Menu(
-            item("Open LapRGB", "show", None, default=True),
-            Menu.SEPARATOR,
-            MenuItem("Solid Colour", colours),
+        control_items = [MenuItem("Solid Colour", colours)]
+        if ZONE_EDITION:
+            control_items.append(item("3-Zone Colours", "zones"))
+        control_items += [
             MenuItem("Effects", effects),
             item("Audio Sync", "audio"),
             item("Screen Sync", "screen"),
+        ]
+        return Menu(
+            item(f"Open {APP_NAME}", "show", None, default=True),
+            Menu.SEPARATOR,
+            *control_items,
             Menu.SEPARATOR,
             item("Stop (keep colour)", "stop"),
             item("Power Off", "power_off"),
             Menu.SEPARATOR,
-            item("♥ Support LapRGB", "support"),
+            item("♥ Support on GitHub", "support"),
             item("Exit", "exit"),
         )

@@ -1,0 +1,84 @@
+name: Check upstream engine
+
+on:
+  schedule:
+    # Every Monday at 06:00 UTC.
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  check-engine:
+    runs-on: windows-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Compare bundled engine with upstream
+        id: check
+        shell: pwsh
+        run: |
+          $output = python tools/check_engine_update.py 2>&1
+          $code = $LASTEXITCODE
+          $output | Set-Content -Path engine-check.txt -Encoding utf8
+          $output | Write-Host
+          if ($code -eq 1) {
+            "outdated=true" >> $env:GITHUB_OUTPUT
+            exit 0
+          }
+          exit $code
+
+      - name: Open or update engine update issue
+        if: steps.check.outputs.outdated == 'true'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const title = 'Upstream CLEVO engine update available';
+            const marker = '<!-- laprgb-engine-check -->';
+            const report = fs.readFileSync('engine-check.txt', 'utf8');
+            const body = [
+              marker,
+              'The scheduled compatibility check found a newer upstream CLEVO',
+              'Keyboard Colour release or new model IDs that LapRGB does not list yet.',
+              '',
+              '```text',
+              report.trim(),
+              '```',
+              '',
+              'Update the binary, model maps, `ENGINE_VERSION`, `COMPATIBILITY.md`,',
+              '`README.md`, and `THIRD_PARTY_NOTICES.md`, then rebuild and retest both',
+              'editions. See `COMPATIBILITY.md` for the full procedure.',
+            ].join('\n');
+
+            const { owner, repo } = context.repo;
+            const { data: issues } = await github.rest.issues.listForRepo({
+              owner,
+              repo,
+              state: 'open',
+              per_page: 100,
+            });
+            const existing = issues.find((issue) => issue.title === title);
+            if (existing) {
+              await github.rest.issues.createComment({
+                owner,
+                repo,
+                issue_number: existing.number,
+                body,
+              });
+            } else {
+              await github.rest.issues.create({
+                owner,
+                repo,
+                title,
+                body,
+              });
+            }

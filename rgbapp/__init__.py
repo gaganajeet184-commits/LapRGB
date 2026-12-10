@@ -1,4 +1,4 @@
-"""LapRGB - a modern controller for CLEVO/Tongfang single-zone RGB keyboards."""
+"""LapRGB - a modern controller for CLEVO/Tongfang RGB keyboards."""
 
 from __future__ import annotations
 
@@ -14,4 +14,4 @@ os.environ["OMP_NUM_THREADS"] = "1"
 os.environ["MKL_NUM_THREADS"] = "1"
 os.environ["NUMEXPR_NUM_THREADS"] = "1"
 
-__version__ = "2.0.0"
+__version__ = "2.1.0"

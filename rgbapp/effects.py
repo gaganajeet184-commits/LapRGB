@@ -14,7 +14,7 @@ import time
 from dataclasses import dataclass
 from typing import Any, Callable
 
-from .constants import EFFECT_BY_ID
+from .constants import EFFECT_BY_ID, ZONE_EDITION, ZONE_EFFECT_BY_ID
 from .keyboard import KeyboardController
 from .log import get_logger
 from .settings import Settings
@@ -345,6 +345,120 @@ def fx_awesome(t: float, ctx: "RenderContext") -> Color:
     return fn(local_t, ctx)
 
 
+def average_color(colours: list[Color]) -> Color:
+    if not colours:
+        return (0, 0, 0)
+    return (
+        sum(colour[0] for colour in colours) // len(colours),
+        sum(colour[1] for colour in colours) // len(colours),
+        sum(colour[2] for colour in colours) // len(colours),
+    )
+
+
+# ---------------------------------------------------------------------------
+# 3-zone effect functions
+# ---------------------------------------------------------------------------
+
+ZoneColors = list[Color]
+
+
+def zone_scale(colours: ZoneColors, factor: float) -> ZoneColors:
+    return [scale_color(colour, factor) for colour in colours]
+
+
+def zfx_breathe(t: float, ctx: "RenderContext", base: ZoneColors) -> ZoneColors:
+    return [
+        scale_color(base[index], breathe_factor(t + index * 0.22, ctx.speed, 0.10))
+        for index in range(3)
+    ]
+
+
+def zfx_rainbow(t: float, ctx: "RenderContext", base: ZoneColors) -> ZoneColors:
+    hue = (t * 0.055 * ctx.speed) % 1.0
+    return [hsv(hue + index / 3.0, 1.0, 1.0) for index in range(3)]
+
+
+def zfx_wave(t: float, ctx: "RenderContext", base: ZoneColors) -> ZoneColors:
+    phase = 2.0 * math.pi * t * 0.16 * ctx.speed
+    base_hues = [rgb_to_hue(colour) for colour in base]
+    result: ZoneColors = []
+    for index in range(3):
+        hue = base_hues[index] + 0.13 * math.sin(phase - index * 1.15)
+        value = 0.58 + 0.42 * (0.5 + 0.5 * math.sin(phase - index * 1.15))
+        result.append(hsv(hue, 1.0, value))
+    return result
+
+
+def zfx_police(t: float, ctx: "RenderContext", base: ZoneColors) -> ZoneColors:
+    phase = int(t * 2.7 * ctx.speed) % 2
+    red = (255, 0, 0)
+    blue = (0, 40, 255)
+    white = (210, 220, 255)
+    return [red, white, blue] if phase == 0 else [blue, white, red]
+
+
+def zfx_aurora(t: float, ctx: "RenderContext", base: ZoneColors) -> ZoneColors:
+    stops = [
+        (0.0, (0, 255, 90)),
+        (0.40, (0, 210, 255)),
+        (0.72, (32, 120, 255)),
+        (1.0, (160, 48, 255)),
+    ]
+    offset = t * 0.045 * ctx.speed
+    return [palette(stops, offset + index * 0.20) for index in range(3)]
+
+
+def zfx_sunset(t: float, ctx: "RenderContext", base: ZoneColors) -> ZoneColors:
+    stops = [
+        (0.0, (255, 70, 130)),
+        (0.38, (255, 120, 70)),
+        (0.70, (255, 170, 35)),
+        (1.0, (255, 60, 60)),
+    ]
+    offset = t * 0.035 * ctx.speed
+    factor = breathe_factor(t, ctx.speed, 0.12)
+    return [
+        scale_color(palette(stops, offset + index * 0.16), factor)
+        for index in range(3)
+    ]
+
+
+def zfx_ocean(t: float, ctx: "RenderContext", base: ZoneColors) -> ZoneColors:
+    stops = [
+        (0.0, (0, 64, 255)),
+        (0.38, (0, 150, 255)),
+        (0.70, (0, 220, 240)),
+        (1.0, (0, 255, 150)),
+    ]
+    offset = t * 0.04 * ctx.speed
+    return [palette(stops, offset + index * 0.18) for index in range(3)]
+
+
+def zfx_sakura(t: float, ctx: "RenderContext", base: ZoneColors) -> ZoneColors:
+    stops = [
+        (0.0, (255, 110, 168)),
+        (0.40, (255, 72, 190)),
+        (0.72, (190, 80, 255)),
+        (1.0, (120, 90, 255)),
+    ]
+    offset = t * 0.04 * ctx.speed
+    return [palette(stops, offset + index * 0.17) for index in range(3)]
+
+
+ZONE_EFFECT_FUNCS: dict[
+    str, Callable[[float, "RenderContext", ZoneColors], ZoneColors]
+] = {
+    "zone_breathe": zfx_breathe,
+    "zone_rainbow": zfx_rainbow,
+    "zone_wave": zfx_wave,
+    "zone_police": zfx_police,
+    "zone_aurora": zfx_aurora,
+    "zone_sunset": zfx_sunset,
+    "zone_ocean": zfx_ocean,
+    "zone_sakura": zfx_sakura,
+}
+
+
 EFFECT_FUNCS: dict[str, Callable[[float, "RenderContext"], Color]] = {
     "breathe": fx_breathe,
     "freshbreathe": fx_freshbreathe,
@@ -403,13 +517,17 @@ class EffectEngine:
         self._effect_id = "breathe"
         self._start_time = time.perf_counter()
         self._current_color: Color = (0, 0, 0)
+        self._current_zones: ZoneColors | None = None
         self._last_sent: Color = (-1, -1, -1)
+        self._last_zones: tuple[Color, ...] | None = None
         self._last_send_time = 0.0
+        self.external_sync: Callable[[Color, ZoneColors | None], None] | None = None
         self._frames = 0
         self._fps = 0.0
         self._fps_time = time.perf_counter()
         self._fps_frames = 0
         self._transition_from: Color | None = None
+        self._transition_from_zones: ZoneColors | None = None
         self._transition_start = 0.0
         self._transition_duration = 0.22
 
@@ -450,7 +568,9 @@ class EffectEngine:
     # Public API
     # ------------------------------------------------------------------
     def start_effect(self, effect_id: str, **params: Any) -> None:
-        if effect_id not in EFFECT_FUNCS:
+        if effect_id not in EFFECT_FUNCS and not (
+            ZONE_EDITION and effect_id in ZONE_EFFECT_FUNCS
+        ):
             log.warning("Unknown effect: %s", effect_id)
             return
         with self._lock:
@@ -473,6 +593,24 @@ class EffectEngine:
         self.settings.last_mode = "solid"
         self._ensure_thread()
         log.info("Solid colour: %s", self.settings.solid_color)
+
+    def start_zones(self, colours: ZoneColors | None = None) -> None:
+        """Start a steady three-zone scene (3-zone edition only)."""
+        if colours is not None:
+            self.settings.set_zones(colours)
+        with self._lock:
+            self._mode = "zones"
+            self._start_time = time.perf_counter()
+            self._begin_transition()
+        self.settings.last_mode = "zones"
+        self._ensure_thread()
+        log.info("3-zone colours: %s", self.settings.zone_colors)
+
+    def set_external_sync(
+        self, callback: Callable[[Color, ZoneColors | None], None] | None
+    ) -> None:
+        """Set the optional OpenRGB callback (called from the effect thread)."""
+        self.external_sync = callback
 
     def start_audio(self) -> None:
         with self._lock:
@@ -524,20 +662,27 @@ class EffectEngine:
         self._thread = None
         if not keep_color:
             self.controller.power(False)
+            self.refresh()
 
     def power_off(self) -> None:
         self.stop(keep_color=True)
         self.controller.power(False)
         self._current_color = (0, 0, 0)
+        self._current_zones = None
+        # The keyboard is now black, so the next frame must not be mistaken for
+        # a duplicate of the colour that was showing before power-off.
+        self.refresh()
 
     def power_on(self) -> None:
         color = tuple(self.settings.solid_color)
         self.controller.power(True)
+        self.refresh()
         self.start_solid(color)  # type: ignore[arg-type]
 
     def refresh(self) -> None:
         """Re-apply the current frame (used after a brightness/colour change)."""
         self._last_sent = (-1, -1, -1)
+        self._last_zones = None
 
     def set_brightness(self, value: int) -> None:
         self.settings.brightness = max(0, min(100, int(value)))
@@ -552,6 +697,9 @@ class EffectEngine:
     # ------------------------------------------------------------------
     def _begin_transition(self) -> None:
         self._transition_from = self._current_color
+        self._transition_from_zones = (
+            list(self._current_zones) if self._current_zones else None
+        )
         self._transition_start = time.perf_counter()
 
     def _ensure_thread(self) -> None:
@@ -615,13 +763,31 @@ class EffectEngine:
         )
 
         zones: list[Color] | None = None
+        zone_base: ZoneColors = [
+            tuple(colour) for colour in self.settings.zone_colors  # type: ignore[misc]
+        ]
         if mode == "solid":
             color = base  # type: ignore[assignment]
+        elif mode == "zones" and ZONE_EDITION:
+            zones = zone_base
+            color = average_color(zones)
         elif mode == "effect":
-            fn = EFFECT_FUNCS.get(effect_id, fx_breathe)
-            color = fn(t, ctx)
+            if ZONE_EDITION and effect_id in ZONE_EFFECT_FUNCS:
+                zones = ZONE_EFFECT_FUNCS[effect_id](t, ctx, zone_base)
+                color = average_color(zones)
+            else:
+                fn = EFFECT_FUNCS.get(effect_id, fx_breathe)
+                color = fn(t, ctx)
         elif mode == "audio":
-            color = self._render_audio(t, ctx, audio_state)
+            if (
+                ZONE_EDITION
+                and self.settings.audio_style == "zones"
+                and self.controller is not None
+                and bool(getattr(self.controller, "supports_zones", False))
+            ):
+                color, zones = self._render_audio_zones(t, ctx, audio_state)
+            else:
+                color = self._render_audio(t, ctx, audio_state)
         elif mode == "screen":
             color, zones = self._render_screen(t, ctx, screen_state)
         else:
@@ -641,13 +807,14 @@ class EffectEngine:
         # "on" is the classic white flash.  "off" leaves the effect untouched.
         # Audio and Screen sync are deliberately excluded.
         typing_mode = getattr(self.settings, "typing_mode", "always")
-        typing_capable = mode in {"solid", "effect"} and not (
+        typing_capable = mode in {"solid", "zones", "effect"} and not (
             mode == "effect" and effect_id == "typing"
         )
         if typing_mode == "always" and typing_capable:
             typing_factor = 1.0 if typing_age < 0.8 else 0.5
             color = scale_color(color, typing_factor)
-            zones = None
+            if zones:
+                zones = zone_scale(zones, typing_factor)
         elif typing_mode == "on" and typing_capable and typing_active:
             if typing_age < 0.30:
                 # Keep the flash at level 2 or brighter.  It fades only in the
@@ -657,7 +824,8 @@ class EffectEngine:
                 else:
                     boost = max(0.50, 0.80 * (1.0 - (typing_age - 0.22) / 0.08))
                 color = lerp_color(color, (255, 255, 255), boost)
-                zones = None
+                if zones:
+                    zones = [lerp_color(zone, (255, 255, 255), boost) for zone in zones]
 
         # The dedicated Typing Pulse effect keeps its classic white flash even
         # when the global typing reaction is Off or Always On.
@@ -681,24 +849,59 @@ class EffectEngine:
                 alpha = smoothstep((now - self._transition_start) / self._transition_duration)
                 if alpha >= 1.0:
                     self._transition_from = None
+                    self._transition_from_zones = None
                 else:
                     color = lerp_color(self._transition_from, color, alpha)
-                    zones = None
+                    if zones:
+                        if self._transition_from_zones and len(self._transition_from_zones) == 3:
+                            zones = [
+                                lerp_color(self._transition_from_zones[index], zone, alpha)
+                                for index, zone in enumerate(zones)
+                            ]
+                        else:
+                            zones = [
+                                lerp_color(self._transition_from, zone, alpha)
+                                for zone in zones
+                            ]
 
         return color, zones
 
     def _push(self, color: Color, zones: list[Color] | None) -> None:
         self._current_color = color
+        self._current_zones = list(zones) if zones else None
         now = time.perf_counter()
+        # Let the optional OpenRGB bridge follow every rendered frame.  The
+        # bridge coalesces frames in its own worker, so this never blocks the
+        # lighting loop when OpenRGB is slow or not running.
+        if self.external_sync is not None:
+            try:
+                self.external_sync(color, zones)
+            except Exception:
+                log.debug("External RGB sync failed", exc_info=True)
+
+        triple = (
+            self.controller is not None
+            and bool(getattr(self.controller, "supports_zones", False))
+        )
+        if zones and triple:
+            zone_key = tuple(zones)  # type: ignore[assignment]
+            if zone_key == self._last_zones and (now - self._last_send_time) < 0.5:
+                return
+            ok = self.controller.apply_zones(zones)
+            if ok:
+                self._last_zones = zone_key
+                self._last_sent = color
+                self._last_send_time = now
+                self._frames += 1
+            return
+
         # Skip duplicate frames (the DLL call is cheap but not free).
         if color == self._last_sent and (now - self._last_send_time) < 0.5:
             return
-        if zones and self.controller.info.keyboard_type == "triple":
-            ok = self.controller.apply_zones(zones)
-        else:
-            ok = self.controller.apply(*color)
+        ok = self.controller.apply(*color) if self.controller is not None else False
         if ok:
             self._last_sent = color
+            self._last_zones = None
             self._last_send_time = now
             self._frames += 1
 
@@ -1013,6 +1216,69 @@ class EffectEngine:
             int(round(bb * 255)),
         )
 
+    def _render_audio_zones(
+        self, t: float, ctx: RenderContext, a: Any
+    ) -> tuple[Color, ZoneColors | None]:
+        """3-zone audio visualizer with a left-to-right travelling wave.
+
+        Bass lights the left third, mids the centre and highs the right.  A
+        bright wave front continuously sweeps left -> centre -> right, while
+        each band still controls its own zone's brightness.  This gives the
+        three-zone keyboard motion that a single averaged colour cannot show.
+        """
+        if a is None:
+            colours = [
+                scale_color(tuple(c), ctx.brightness)  # type: ignore[arg-type]
+                for c in self.settings.zone_colors
+            ]
+            return average_color(colours), colours
+
+        level = self._sensitivity_level(getattr(a, "level", 0.0))
+        bass = clamp(getattr(a, "bass", 0.0))
+        mid = clamp(getattr(a, "mid", 0.0))
+        high = clamp(getattr(a, "high", 0.0))
+        centroid = clamp(getattr(a, "centroid", 0.0))
+        beat_age = float(getattr(a, "beat_age", 99.0))
+        silence = bool(getattr(a, "silence", True))
+        silence_seconds = float(getattr(a, "silence_seconds", 0.0))
+
+        if silence:
+            if self.settings.audio_silence_heartbeat and silence_seconds > 5.0:
+                factor = heartbeat_factor(t, max(0.3, ctx.speed))
+                red = scale_color((255, 0, 0), 0.05 + 0.95 * factor)
+                return average_color([red] * 3), [red] * 3
+            if self.settings.audio_silence_off:
+                black = (0, 0, 0)
+                return black, [black, black, black]
+            colours = [scale_color(tuple(c), 0.05) for c in self.settings.zone_colors]  # type: ignore[arg-type]
+            return average_color(colours), colours
+
+        # Warm bass, green/cyan mids, cool highs.
+        positions = (
+            0.03 + 0.15 * bass,
+            0.42 + 0.16 * mid + 0.04 * centroid,
+            0.86 - 0.10 * high + 0.08 * centroid,
+        )
+        bands = (bass, mid, high)
+        # A continuous wave front moves left -> right.  The exponent makes a
+        # narrow, readable highlight rather than washing out all three zones.
+        phase = (t * 0.42 * max(0.15, ctx.speed)) % 1.0
+        front = -0.55 + 3.1 * phase
+        colours = []
+        for index, band in enumerate(bands):
+            colour = palette(AUDIO_PALETTE, positions[index])
+            # Each band owns its zone, with the overall level as a gentle
+            # floor so quiet tracks still show all three colours.
+            band_level = self._sensitivity_level(max(band, level * 0.55))
+            value = 0.30 + 0.70 * band_level
+            wave_distance = (index - front) / 0.62
+            wave = math.exp(-(wave_distance * wave_distance)) * 0.45
+            if beat_age < 0.28:
+                wave += math.exp(-beat_age * 9.0) * 0.22
+            colour = scale_color(colour, min(1.25, value + wave))
+            colours.append(colour)
+        return average_color(colours), colours
+
     def _render_audio(self, t: float, ctx: RenderContext, a: Any) -> Color:
         if a is None:
             return ctx.base
@@ -1108,7 +1374,12 @@ class EffectEngine:
             return ctx.base, None
         color = tuple(getattr(s, "color", (0, 0, 0)))
         zones = getattr(s, "zones", None)
-        if self.settings.screen_mode == "zones" and self.controller.info.keyboard_type == "triple" and zones:
+        if (
+            self.settings.screen_mode == "zones"
+            and self.controller is not None
+            and bool(getattr(self.controller, "supports_zones", False))
+            and zones
+        ):
             return color, [tuple(z) for z in zones]  # type: ignore[return-value]
         # Screen sync follows the screen colour only; no white beat overlay.
         return color, None  # type: ignore[return-value]
@@ -1122,10 +1393,13 @@ class EffectEngine:
                 "mode": self._mode,
                 "effect_id": self._effect_id,
                 "color": self._current_color,
+                "zones": list(self._current_zones or []),
                 "fps": self._fps,
                 "running": self._running,
                 "frames": self._frames,
-                "last_error": self.controller.last_error,
+                "last_error": (
+                    self.controller.last_error if self.controller is not None else ""
+                ),
             }
 
     @property

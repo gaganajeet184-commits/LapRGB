@@ -28,7 +28,17 @@ if str(PROJECT_DIR) not in sys.path:
 
 from rgbapp.admin import is_admin, relaunch_as_admin
 from rgbapp.audio import AudioEngine
-from rgbapp.constants import ACCENT, APP_NAME, APP_VERSION, BG, DIM, MUTED, TEXT
+from rgbapp.constants import (
+    ACCENT,
+    APP_NAME,
+    APP_VERSION,
+    BG,
+    DIM,
+    LOG_FILE,
+    MUTED,
+    SINGLE_INSTANCE_NAME,
+    TEXT,
+)
 from rgbapp.effects import EffectEngine
 from rgbapp.hooks import Hooks
 from rgbapp.keyboard import KeyboardController
@@ -60,7 +70,7 @@ def acquire_single_instance() -> bool:
     try:
         kernel32 = ctypes.windll.kernel32
         kernel32.CreateMutexW.restype = ctypes.c_void_p
-        handle = kernel32.CreateMutexW(None, False, "LapRGB_SingleInstance")
+        handle = kernel32.CreateMutexW(None, False, SINGLE_INSTANCE_NAME)
         if not handle:
             return True
         _MUTEX_HANDLE = handle
@@ -134,14 +144,14 @@ def _make_splash(root: tk.Tk) -> tk.Toplevel:
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(prog="LapRGB", add_help=True)
+    parser = argparse.ArgumentParser(prog=APP_NAME, add_help=True)
     parser.add_argument("--debug", action="store_true", help="verbose logging")
     parser.add_argument("--no-elevate", action="store_true", help="do not request UAC")
     parser.add_argument("--elevated", action="store_true", help="internal: already elevated")
     parser.add_argument("--minimized", action="store_true", help="start in the tray")
     parser.add_argument(
         "--engine",
-        choices=["auto", "direct", "cli"],
+        choices=["auto", "direct", "wmi", "cli"],
         default=None,
         help="override the keyboard engine for this run",
     )
@@ -182,7 +192,7 @@ def main(argv: list[str] | None = None) -> int:
         log.info("Another instance is already running")
         _simple_message(
             APP_NAME,
-            "LapRGB is already running.\n\n"
+            f"{APP_NAME} is already running.\n\n"
             "Look for the keyboard icon in the system tray.",
         )
         release_single_instance()
@@ -231,7 +241,7 @@ def main(argv: list[str] | None = None) -> int:
         log.exception("Fatal startup error")
         message = (
             "The app could not start. See the log for details:\n\n"
-            "%LOCALAPPDATA%\\LapRGB\\logs\\app.log"
+            f"{LOG_FILE}"
         )
         try:
             if "root" in locals():
