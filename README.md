@@ -44,7 +44,7 @@ to be running with its SDK server enabled.
 | Edition | Hardware | Status | Download |
 |---|---|---|---|
 | **LapRGB** | Single-zone RGB | Tested and recommended | `LapRGB.exe` |
-| **LapRGB 3-Zone** | Three independent zones | Experimental — physical hardware testing pending | `LapRGB 3-Zone.exe` |
+| **LapRGB 3-Zone** | Three independent zones | Experimental - physical hardware testing pending | `LapRGB-3Zone.exe` |
 
 Both editions share the same source tree but keep separate settings, logs,
 startup tasks and single-instance guards:
@@ -222,7 +222,7 @@ added later, it will be linked here and in the app. See [SUPPORT.md](SUPPORT.md)
 ## 📥 Download and run
 
 1. Open the **Releases** page.
-2. Download `LapRGB.exe` for single-zone, or `LapRGB 3-Zone.exe` for the
+2. Download `LapRGB.exe` for single-zone, or `LapRGB-3Zone.exe` for the
    experimental 3-zone edition.
 3. Run it once and approve the administrator prompt.
 4. The app creates its per-user startup task and starts in the tray.
@@ -263,6 +263,9 @@ Outputs:
 dist\LapRGB.exe
 dist\LapRGB 3-Zone.exe
 ```
+
+The GitHub release copy is published as `LapRGB-3Zone.exe` so the download name
+stays clean and predictable.
 
 `run_debug.bat` starts the single-zone source version without elevation.
 `run.vbs` starts the built single-zone app with one UAC prompt.
