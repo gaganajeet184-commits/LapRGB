@@ -1,4 +1,4 @@
-# Compatibility and requirements
+# 🧩 Compatibility and requirements
 
 Last updated: 10 December 2026  
 Bundled engine: **CLEVO Keyboard Colour 1.26.1208**  
@@ -11,7 +11,7 @@ interface.
 
 ---
 
-## Requirements
+## 📋 Requirements
 
 | Requirement | Single-zone edition | 3-zone edition |
 |---|---|---|
@@ -37,7 +37,7 @@ Additional notes:
 
 ---
 
-## Verified hardware
+## ✅ Verified hardware
 
 | Device | Model ID | Keyboard | Status |
 |---|---|---|---|
@@ -51,7 +51,7 @@ the WMI path or CLI fallback was active.
 
 ---
 
-## Models supported by the bundled engine
+## 💻 Models supported by the bundled engine
 
 The following model IDs are listed by upstream release v1.26.1208. They are
 recognised by the bundled engine; lighting layout and zone count still depend on
@@ -86,7 +86,7 @@ an issue with the model ID and WMI status. The zone classification is kept in
 
 ---
 
-## Check your model ID
+## 🔍 Check your model ID
 
 Run the bundled engine as administrator:
 
@@ -100,7 +100,7 @@ working. A model ID of `0x00000000` cannot be added by LapRGB.
 
 ---
 
-## Keeping the engine and this list current
+## 🔄 Keeping the engine and this list current
 
 LapRGB bundles the official engine executable, not a fork. The compatibility
 list and the in-app engine version are updated when upstream adds models or
@@ -126,7 +126,7 @@ and opens a GitHub issue when a new upstream release is available. The in-app
 **Check for engine updates** button reports the latest upstream release but does
 not download or replace binaries automatically.
 
-### Bundled engine integrity
+### 🔐 Bundled engine integrity
 
 - Engine file: `CLEVO_KeyboardColour.exe`
 - File version: `1.26.12.8`

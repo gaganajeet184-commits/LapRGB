@@ -834,7 +834,8 @@ class RGBApp:
             font=(FONT, 8),
             cursor="hand2",
         )
-        self.footer_support.pack(side="right", padx=(14, 0), pady=2)
+        if SUPPORT_URL:
+            self.footer_support.pack(side="right", padx=(14, 0), pady=2)
         self.footer_engine_label = tk.Label(
             right, text="Engine: —", bg=BG_ALT, fg=DIM, font=(FONT, 8)
         )
@@ -2888,14 +2889,15 @@ class RGBApp:
         tk.Label(
             hero,
             text=(
-                "A modern replacement for the original Python controller. This edition "
-                "uses the CLEVO 3-zone WMI path to drive left, centre and right "
-                "independently, with a DLL/CLI fallback, WASAPI loopback audio sync, "
-                "three-zone screen sync, a tray menu and an installer-friendly EXE."
+                "An all-in-one RGB control and syncing app for CLEVO/Tongfang laptops. "
+                "This edition drives independent left, centre and right zones through "
+                "the CLEVO WMI path, with DLL/CLI fallback, three-zone screen sync, "
+                "audio sync and OpenRGB device matching in one tray app."
                 if ZONE_EDITION
-                else "A modern replacement for the original Python controller. It talks to "
-                "the InsydeDCHU DLL directly, keeps the UI responsive, and adds WASAPI "
-                "loopback audio sync, screen sync, a tray menu and a proper installer-friendly EXE."
+                else "An all-in-one RGB control and syncing app for CLEVO/Tongfang laptops. "
+                "It talks to the InsydeDCHU DLL directly, keeps the UI responsive, and "
+                "combines patterns, screen sync, audio sync, typing reactions and "
+                "OpenRGB device matching in one tray app."
             ),
             bg=CARD,
             fg=MUTED,
@@ -2912,9 +2914,10 @@ class RGBApp:
         self._button(
             row, "Open engine on GitHub", lambda: webbrowser.open(ENGINE_REPO), "secondary"
         ).pack(side="left")
-        self._button(
-            row, "Support LapRGB", lambda: webbrowser.open(SUPPORT_URL), "secondary"
-        ).pack(side="left", padx=(6, 0))
+        if SUPPORT_URL:
+            self._button(
+                row, "Support LapRGB", self._open_support, "secondary"
+            ).pack(side="left", padx=(6, 0))
 
         hardware_outer, hardware = self._card(inner, fill="x", pady=(0, 10))
         self._card_title(hardware, "Hardware")
@@ -2977,27 +2980,28 @@ class RGBApp:
             wraplength=720,
         ).pack(fill="x")
 
-        support_outer, support = self._card(inner, fill="x", pady=(10, 0))
-        self._card_title(support, "Support LapRGB")
-        tk.Label(
-            support,
-            text=(
-                "LapRGB is free and made in my spare time. If it has made your "
-                "keyboard setup better, you can support it through GitHub "
-                "Sponsors. No pressure — nothing is blocked."
-            ),
-            bg=CARD,
-            fg=MUTED,
-            font=(FONT, 9),
-            justify="left",
-            anchor="w",
-            wraplength=720,
-        ).pack(fill="x")
-        support_row = tk.Frame(support, bg=CARD)
-        support_row.pack(anchor="w", pady=(9, 0))
-        self._button(
-            support_row, "GitHub Sponsors", self._open_support, "primary"
-        ).pack(side="left")
+        if SUPPORT_URL:
+            support_outer, support = self._card(inner, fill="x", pady=(10, 0))
+            self._card_title(support, "Support LapRGB")
+            tk.Label(
+                support,
+                text=(
+                    "LapRGB is free and made in my spare time. If it has made your "
+                    "keyboard setup better, you can use the public support page. "
+                    "No pressure — nothing is blocked."
+                ),
+                bg=CARD,
+                fg=MUTED,
+                font=(FONT, 9),
+                justify="left",
+                anchor="w",
+                wraplength=720,
+            ).pack(fill="x")
+            support_row = tk.Frame(support, bg=CARD)
+            support_row.pack(anchor="w", pady=(9, 0))
+            self._button(
+                support_row, "Open support page", self._open_support, "primary"
+            ).pack(side="left")
 
     def _info_row(self, parent: tk.Widget, label: str) -> tk.Label:
         row = tk.Frame(parent, bg=CARD)
@@ -3484,12 +3488,16 @@ class RGBApp:
     # Support prompt
     # ------------------------------------------------------------------
     def _open_support(self) -> None:
+        if not SUPPORT_URL:
+            return
         try:
             webbrowser.open(SUPPORT_URL)
         except Exception:
             log.debug("Could not open the support page", exc_info=True)
 
     def _maybe_show_support_prompt(self) -> None:
+        if not SUPPORT_URL:
+            return
         if self._closing or self._support_toast is not None:
             return
         if self.settings.support_prompt_disabled:
@@ -3531,8 +3539,8 @@ class RGBApp:
             inner,
             text=(
                 "LapRGB is free and made in my spare time. If it has made your "
-                "keyboard setup better, you can buy me a coffee through GitHub "
-                "Sponsors. No pressure — nothing is blocked."
+                "keyboard setup better, you can use the public support page. "
+                "No pressure — nothing is blocked."
             ),
             bg=CARD,
             fg=MUTED,
@@ -3544,7 +3552,7 @@ class RGBApp:
 
         row = tk.Frame(inner, bg=CARD)
         row.pack(fill="x")
-        self._button(row, "GitHub", self._open_support, "primary").pack(side="left")
+        self._button(row, "Support page", self._open_support, "primary").pack(side="left")
         self._button(row, "Maybe later", self._snooze_support, "ghost").pack(
             side="left", padx=(6, 0)
         )

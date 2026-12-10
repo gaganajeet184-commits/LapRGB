@@ -14,9 +14,9 @@ ZONE_EDITION = _EDITION_RAW in {"3", "3zone", "triple", "multi", "multizone"}
 APP_NAME = "LapRGB 3-Zone" if ZONE_EDITION else "LapRGB"
 APP_VERSION = "2.1.0"
 APP_TAGLINE = (
-    "Three-zone RGB keyboard control for CLEVO / Tongfang laptops"
+    "Three-zone RGB control and syncing for CLEVO / Tongfang laptops"
     if ZONE_EDITION
-    else "Single-zone RGB keyboard control for CLEVO / Tongfang laptops"
+    else "All-in-one RGB control and syncing for CLEVO / Tongfang laptops"
 )
 SINGLE_INSTANCE_NAME = "LapRGB_3Zone_SingleInstance" if ZONE_EDITION else "LapRGB_SingleInstance"
 STARTUP_TASK_NAME = "LapRGB 3-Zone" if ZONE_EDITION else "LapRGB"
@@ -28,7 +28,9 @@ ENGINE_REPO = "https://github.com/DeviceIoControl/CppKeyboardColour"
 ENGINE_RELEASES = ENGINE_REPO + "/releases/latest"
 
 PROTOCOL_REPO = "https://github.com/silent-ram/ClevoLEDKeyboardControl"
-SUPPORT_URL = "https://github.com/sponsors/gaganajeet184-commits"
+# Optional public support page. Keep this empty until a compliant, public
+# payment page exists. Never publish a personal UPI ID or QR code here.
+SUPPORT_URL = ""
 
 
 def _base_dir() -> Path:

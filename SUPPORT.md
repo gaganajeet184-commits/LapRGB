@@ -1,23 +1,20 @@
-# Support LapRGB
+# 💛 Support LapRGB
 
-LapRGB is free, open source, and made in spare time. Support is completely
-optional. Every feature works without donating, and the app never blocks,
-nags on first run, or invents an urgent deadline.
+LapRGB is free, open source, and made in spare time. Every feature works without
+donating, and the app never blocks features or invents an urgent deadline.
 
-## GitHub Sponsors (worldwide)
+## 🚧 Public support page not configured
 
-**[Sponsor Gagan on GitHub](https://github.com/sponsors/gaganajeet184-commits)**
+There is currently **no public payment page** for LapRGB. No UPI ID, QR code,
+Razorpay link or other payment detail is published here or in the app.
 
-GitHub handles card payments and pays out through Stripe. Sponsors is the best
-option outside India. The Sponsor button on this repository points here once
-the Sponsors profile is active.
+Please do not send money to any payment link, QR code or UPI ID claiming to
+represent LapRGB unless it is linked from this repository or the app's About
+page. When a compliant public Razorpay payment page is active, it will be added
+here and in the app.
 
-## In the app
+## 🙏 Thank you
 
-- **About → Support LapRGB** opens the GitHub Sponsors page.
-- The tray menu has **Support on GitHub**.
-- A small reminder can appear after several launches. It is non-modal, hides
-  itself, can be snoozed, and has **Don't ask again**. It is skipped on first
-  launch.
-
-Thank you for using LapRGB.
+Thank you for using LapRGB, reporting bugs, and helping improve hardware
+compatibility. Starring the repository and sharing it with other CLEVO/Tongfang
+owners is always appreciated.

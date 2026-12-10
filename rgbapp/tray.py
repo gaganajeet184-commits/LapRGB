@@ -8,7 +8,7 @@ from typing import Callable
 
 from PIL import Image, ImageDraw
 
-from .constants import APP_NAME, ZONE_EDITION
+from .constants import APP_NAME, SUPPORT_URL, ZONE_EDITION
 from .log import get_logger
 
 log = get_logger("tray")
@@ -187,14 +187,18 @@ class TrayIcon:
             item("Audio Sync", "audio"),
             item("Screen Sync", "screen"),
         ]
+        tail_items = [
+            item("Stop (keep colour)", "stop"),
+            item("Power Off", "power_off"),
+            Menu.SEPARATOR,
+        ]
+        if SUPPORT_URL:
+            tail_items.append(item("♥ Support LapRGB", "support"))
+        tail_items.append(item("Exit", "exit"))
         return Menu(
             item(f"Open {APP_NAME}", "show", None, default=True),
             Menu.SEPARATOR,
             *control_items,
             Menu.SEPARATOR,
-            item("Stop (keep colour)", "stop"),
-            item("Power Off", "power_off"),
-            Menu.SEPARATOR,
-            item("♥ Support on GitHub", "support"),
-            item("Exit", "exit"),
+            *tail_items,
         )

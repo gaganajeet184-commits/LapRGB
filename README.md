@@ -1,11 +1,19 @@
 # LapRGB
 
-**A modern, tray-first RGB keyboard controller for CLEVO / Tongfang laptops.**
+**🎨 The all-in-one RGB control and syncing app for CLEVO / Tongfang laptops.**
 
-LapRGB is a Windows desktop app built around the official **CLEVO Keyboard
-Colour** engine. It adds a polished Tkinter interface, music-reactive lighting,
-screen sync, typing reactions, a tray icon, optional OpenRGB device matching,
-and elevated sign-in startup without the usual UAC prompt.
+LapRGB turns your laptop keyboard into part of your whole RGB setup. Build
+patterns and waves, react to your screen or your music, and mirror the keyboard
+colour to the RGB devices you already manage in OpenRGB — all from one
+lightweight tray app.
+
+**🚀 One app instead of five:** keyboard control, patterns, waves, Screen Sync,
+Audio Sync, typing reactions and OpenRGB device matching are built in. No
+separate utility for each feature.
+
+**💡 A modern alternative to the OEM RGB app:** the bundled Control Center is
+often heavy and limited. LapRGB gives supported CLEVO/Tongfang laptops a fast,
+tray-first RGB experience without the bloat.
 
 **Publisher / author:** Gagan ([@gaganajeet184-commits](https://github.com/gaganajeet184-commits))  
 **Built with:** AI pair-programming assistance from OpenCode.
@@ -15,7 +23,23 @@ and elevated sign-in startup without the usual UAC prompt.
 
 ---
 
-## Two editions
+## 🌈 What you can control and sync
+
+| Source | What happens |
+|---|---|
+| 🎛️ Laptop keyboard | Solid colours, patterns, waves and 3-zone effects |
+| 🖥️ Screen | Screen colours follow your keyboard in real time |
+| 🎵 Audio | Music and system sound drive colour, brightness and motion |
+| ⌨️ Typing | Key presses add a short reaction without interrupting the current mode |
+| 🔗 OpenRGB devices | Keyboard colour is mirrored to devices OpenRGB already controls |
+
+LapRGB controls the laptop's built-in RGB keyboard; it does not add per-key RGB
+or control arbitrary USB keyboards directly. OpenRGB matching requires OpenRGB
+to be running with its SDK server enabled.
+
+---
+
+## 🧩 Two editions
 
 | Edition | Hardware | Status | Download |
 |---|---|---|---|
@@ -39,7 +63,7 @@ Please report your model and result if you can test it.
 
 ---
 
-## Built on the CLEVO Keyboard Colour engine
+## ⚙️ Built on the CLEVO Keyboard Colour engine
 
 LapRGB is a front-end and hardware integration layer built on the official
 engine from:
@@ -60,7 +84,7 @@ uses the engine and protocol information.
 
 ---
 
-## Tested and supported hardware
+## 💻 Tested and supported hardware
 
 **Tested by the maintainer:**
 
@@ -80,9 +104,9 @@ CLEVO WMI interface described below. It does not add per-key RGB.
 
 ---
 
-## Features
+## ✨ Features
 
-### Lighting modes
+### 🎨 Lighting modes
 
 - Solid colour for the whole keyboard
 - Independent left / centre / right colours in the 3-zone edition
@@ -92,7 +116,7 @@ CLEVO WMI interface described below. It does not add per-key RGB.
 - Smooth transitions between modes
 - Tray-only operation with a live colour preview
 
-### Adaptive Audio Sync
+### 🎵 Adaptive Audio Sync
 
 LapRGB listens to the current Windows playback and reacts to the whole song
 instead of only the loudest instant:
@@ -108,7 +132,7 @@ The 3-zone edition adds **3-Zone Bands**: bass lights the left zone, mids the
 centre, and highs the right. A bright wave front sweeps left → centre → right,
 so the keyboard shows motion instead of one averaged colour.
 
-### Screen Sync
+### 🖥️ Screen Sync
 
 - Captures the screen at a configurable frame rate using a reusable GDI bitmap.
 - Selects a large, bright, crisp colour instead of averaging the whole image.
@@ -123,7 +147,7 @@ Screen Sync works with YouTube, local video, games and normal desktop content.
 It does **not** bypass DRM, HDCP or protected video paths. If protected content
 appears black, use Audio Sync instead.
 
-### Typing reactions
+### ⌨️ Typing reactions
 
 - **Off** — no keyboard reaction while typing.
 - **On** — a short white flash on key presses.
@@ -133,7 +157,7 @@ appears black, use Audio Sync instead.
 Typing reactions preserve independent zone colours. They never interrupt Audio
 Sync or Screen Sync, and they work with the 3-zone effects.
 
-### Other RGB devices through OpenRGB
+### 🔗 Other RGB devices through OpenRGB
 
 LapRGB can mirror its current keyboard colour to every device that
 [OpenRGB](https://openrgb.org/) is already controlling:
@@ -150,7 +174,7 @@ LapRGB can mirror its current keyboard colour to every device that
 In the app: **Settings → Other RGB devices (OpenRGB)**. Turn it on, keep the
 server address, and press **Save & test**.
 
-### Tray and startup
+### 🚀 Tray and startup
 
 - Closing the main window keeps LapRGB running in the system tray.
 - The tray menu can reopen the window, change modes, or exit cleanly.
@@ -160,7 +184,7 @@ server address, and press **Save & test**.
 
 ---
 
-## 3-zone setup (experimental)
+## 🧩 3-zone setup (experimental)
 
 The 3-zone edition uses the CLEVO `CLEVO_GET.SetKBLED` WMI method with
 `CLEVOMOF.dll`. The app checks for:
@@ -184,28 +208,18 @@ colours to one, so it can be used as a diagnostic build.
 
 ---
 
-## Support LapRGB
+## 💛 Support
 
-Support is optional. Every feature works without donating. There is no first-run
+LapRGB is free and every feature works without donating. There is no first-run
 nag, no fake deadline and no blocked feature.
 
-### GitHub Sponsors — worldwide
-
-**[https://github.com/sponsors/gaganajeet184-commits](https://github.com/sponsors/gaganajeet184-commits)**
-
-Payments are handled by GitHub and paid out through Stripe. This is the best
-option for international supporters using cards. GitHub Sponsors must be
-activated on the account before it can accept money.
-
-See [SUPPORT.md](SUPPORT.md) for the GitHub-facing support page.
-
-The app has a quiet, non-modal thank-you reminder that can appear after several
-launches. It never blocks the app, disappears on its own, can be snoozed, and
-has a permanent **Don't ask again** option. It is not shown on first run.
+A public support page is **not configured yet**. LapRGB does not publish a
+personal UPI ID, payment link or QR code. If a compliant public payment page is
+added later, it will be linked here and in the app. See [SUPPORT.md](SUPPORT.md).
 
 ---
 
-## Download and run
+## 📥 Download and run
 
 1. Open the **Releases** page.
 2. Download `LapRGB.exe` for single-zone, or `LapRGB 3-Zone.exe` for the
@@ -217,7 +231,7 @@ has a permanent **Don't ask again** option. It is not shown on first run.
 The release is a self-contained PyInstaller build. Python is not required to
 run it. See [CHANGELOG.md](CHANGELOG.md) for release notes.
 
-### Windows requirements
+### 🪟 Windows requirements
 
 - Windows 10 or Windows 11, 64-bit
 - Administrator permission for direct keyboard control
@@ -231,7 +245,7 @@ does not modify the registry automatically.
 
 ---
 
-## Build from source
+## 🛠️ Build from source
 
 Python 3.13 is recommended.
 
@@ -260,7 +274,7 @@ set LAPRGB_EDITION=3zone
 python main_3zone.py
 ```
 
-### Offline tests
+### 🧪 Offline tests
 
 No physical keyboard, OpenRGB server or audio device is required:
 
@@ -274,7 +288,7 @@ python tools\test_openrgb_sync.py
 
 ---
 
-## Project layout
+## 📁 Project layout
 
 ```text
 main.py                    Single-zone entry point and single-instance guard
@@ -304,7 +318,7 @@ edition in a source run.
 
 ---
 
-## Notes and limitations
+## 📋 Notes and limitations
 
 - The single-zone edition controls single-zone keyboards.
 - The 3-zone edition controls three zones, **not per-key RGB**. The upstream
@@ -322,7 +336,7 @@ edition in a source run.
 
 ---
 
-## Credits
+## 🙌 Credits
 
 - **Gagan** — project author, testing and hardware validation.
 - **OpenCode / AI pair-programming** — implementation assistance.
@@ -338,7 +352,7 @@ See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for bundled components.
 
 ---
 
-## License
+## 📄 License
 
 The original LapRGB source code is released under the MIT License. See
 [LICENSE](LICENSE).
