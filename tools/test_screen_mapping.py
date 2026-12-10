@@ -1,0 +1,98 @@
+"""Offline regression checks for Screen Sync colour selection."""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from rgbapp.screen import (
+    ScreenEngine,
+    _dark_monochrome_colour,
+    _dominant_color,
+    _nearest_keyboard_colour,
+)
+
+
+def assert_rgb(actual: tuple[int, int, int], expected: tuple[int, int, int], label: str) -> None:
+    if actual != expected:
+        raise AssertionError(f"{label}: expected {expected}, got {actual}")
+
+
+def main() -> int:
+    # The exact class of orange frame that used to become yellow.
+    assert_rgb(_nearest_keyboard_colour((232, 119, 0)), (255, 96, 0), "orange frame")
+    assert_rgb(_nearest_keyboard_colour((255, 140, 0)), (255, 96, 0), "orange #ff8c00")
+    assert_rgb(_nearest_keyboard_colour((255, 96, 0)), (255, 96, 0), "orange preset")
+    assert_rgb(_nearest_keyboard_colour((255, 168, 0)), (255, 96, 0), "amber-orange")
+    assert_rgb(_nearest_keyboard_colour((255, 196, 0)), (255, 196, 0), "wheat/gold")
+    assert_rgb(_nearest_keyboard_colour((255, 200, 0)), (255, 196, 0), "gold highlight")
+    assert_rgb(_nearest_keyboard_colour((255, 224, 0)), (255, 224, 0), "yellow")
+    assert_rgb(_nearest_keyboard_colour((85, 107, 47)), (85, 107, 47), "olive")
+    assert_rgb(_nearest_keyboard_colour((255, 32, 128)), (255, 32, 128), "hot pink")
+    assert_rgb(_nearest_keyboard_colour((255, 255, 255)), (255, 255, 255), "white")
+    assert_rgb(_nearest_keyboard_colour((36, 36, 36)), (36, 36, 36), "dim white")
+
+    brown = _nearest_keyboard_colour((139, 69, 19))
+    if brown == (255, 96, 0):
+        raise AssertionError(f"brown became full orange: {brown}")
+    if not (brown[0] > brown[1] > brown[2] and brown[1] < 90):
+        raise AssertionError(f"brown is not a dim orange: {brown}")
+
+    # A full orange frame must choose orange, not gold.
+    frame = np.full((120, 160, 3), (232, 119, 0), dtype=np.uint8)
+    dominant = _dominant_color(frame)
+    assert_rgb(dominant, (232, 119, 0), "orange dominant")
+    assert_rgb(_nearest_keyboard_colour(dominant), (255, 96, 0), "orange screen result")
+
+    # A tiny logo must not beat a colourless/white frame.
+    tiny = np.full((120, 160, 3), 245, dtype=np.uint8)
+    tiny[0:4, 0:4] = (255, 32, 128)
+    tiny_result = _dominant_color(tiny)
+    assert_rgb(tiny_result, (255, 255, 255), "tiny logo rejection")
+
+    # The live capture is roughly 160x90.  A real orange area must still win
+    # while a small pink logo is ignored at that sampling density.
+    scene = np.full((90, 160, 3), 245, dtype=np.uint8)
+    scene[28:62, 44:118] = (232, 119, 0)
+    scene[0:4, 0:4] = (255, 32, 128)
+    assert_rgb(_dominant_color(scene), (232, 119, 0), "160x90 orange scene")
+
+    # Dark-scene rule: a completely black frame turns the LEDs off instead of
+    # the old dim-white fallback.  The sample path must bypass the normal
+    # 75-100% scale and the old <4 floor.
+    engine = ScreenEngine()
+    black = np.zeros((90, 160, 3), dtype=np.uint8)
+    assert_rgb(_dark_monochrome_colour(black), (0, 0, 0), "black monochrome helper")
+    assert_rgb(engine._sample(black)[0], (0, 0, 0), "complete blackout")
+
+    # A mostly black frame with tiny white subtitles is a level-1 white scene,
+    # matching the Mr Robot screenshot.
+    subtitle = black.copy()
+    subtitle[70:72, 20:130] = 255
+    assert_rgb(_dark_monochrome_colour(subtitle), (64, 64, 64), "subtitle helper")
+    assert_rgb(engine._sample(subtitle)[0], (64, 64, 64), "subtitle level 1")
+
+    # More white area raises the white level, but a 5% white patch in a 95%
+    # black frame is still level 2.
+    white_patch = black.copy()
+    white_patch[40:49, 20:100] = 255
+    assert_rgb(engine._sample(white_patch)[0], (128, 128, 128), "white level 2")
+
+    # A real coloured subject in an otherwise black frame is not monochrome
+    # and must keep the normal prominent-colour path.
+    coloured = black.copy()
+    coloured[40:49, 20:100] = (232, 119, 0)
+    if _dark_monochrome_colour(coloured) is not None:
+        raise AssertionError("coloured subject was treated as black/white")
+    assert_rgb(engine._sample(coloured)[0], (255, 96, 0), "coloured dark scene")
+
+    print("screen mapping checks passed")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

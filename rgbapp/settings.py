@@ -1,0 +1,207 @@
+"""Persistent application settings stored as JSON in %LOCALAPPDATA%\\LapRGB."""
+
+from __future__ import annotations
+
+import json
+import os
+import tempfile
+import threading
+from dataclasses import asdict, dataclass, field, fields
+from pathlib import Path
+from typing import Any
+
+from .constants import DATA_DIR, SETTINGS_FILE
+from .log import get_logger
+
+log = get_logger("settings")
+
+
+@dataclass
+class Settings:
+    # Appearance / current state
+    solid_color: list[int] = field(default_factory=lambda: [0, 120, 255])
+    brightness: int = 100
+    speed: int = 100
+    last_mode: str = "solid"          # solid | effect | audio | screen | off
+    last_effect: str = "breathe"
+    last_page: str = "solid"
+    window_geometry: str = ""
+
+    # Audio
+    audio_device: str = "default"     # "default" = follow the default output device
+    audio_style: str = "adaptive"
+    audio_sensitivity: int = 100
+    audio_beat_flash: bool = False
+    audio_beat_threshold: int = 60
+    audio_silence_off: bool = True
+    audio_silence_heartbeat: bool = True
+    audio_noise_gate: int = 8
+
+    # Screen
+    screen_monitor: int = 1
+    screen_mode: str = "dominant"
+    screen_colour_mode: str = "nearest"  # nearest | exact
+    screen_fps: int = 15
+    screen_saturation: int = 100      # percent
+    screen_smoothing: int = 0         # percent; 0 = exact, higher = crossfade
+    screen_scale: int = 100
+
+    # Behaviour
+    close_to_tray: bool = True
+    start_minimized: bool = False
+    start_with_windows: bool = False
+    restore_last_mode: bool = True
+    power_off_on_exit: bool = False
+    typing_pulse: bool = True
+    typing_mode: str = ""              # off | on | always (empty = migrate)
+
+    # Idle
+    idle_dim_enabled: bool = False
+    idle_dim_minutes: int = 5
+    idle_off_enabled: bool = False
+    idle_off_minutes: int = 15
+
+    # Engine
+    color_engine: str = "auto"        # auto | direct | cli
+    check_updates: bool = True
+    cached_model_id: str = ""
+    cached_model_name: str = ""
+    cached_keyboard_type: str = ""
+
+    # Internal
+    schema: int = 2
+
+    def __post_init__(self) -> None:
+        self.normalise()
+
+    def normalise(self) -> None:
+        self.solid_color = _clamp_rgb(self.solid_color)
+        self.brightness = _clamp_int(self.brightness, 0, 100, 100)
+        self.speed = _clamp_int(self.speed, 10, 300, 100)
+        self.audio_sensitivity = _clamp_int(self.audio_sensitivity, 10, 300, 100)
+        self.audio_noise_gate = _clamp_int(self.audio_noise_gate, 0, 50, 8)
+        self.audio_beat_threshold = _clamp_int(self.audio_beat_threshold, 0, 100, 60)
+        self.screen_monitor = max(1, int(self.screen_monitor))
+        self.screen_fps = _clamp_int(self.screen_fps, 5, 30, 15)
+        self.screen_saturation = _clamp_int(self.screen_saturation, 50, 250, 100)
+        # 0 = send each sampled colour immediately.  Raise it only if you
+        # want a deliberate crossfade between screen colours.
+        self.screen_smoothing = _clamp_int(self.screen_smoothing, 0, 95, 0)
+        # Normal screen colours use the top two levels (3 and 4).  The
+        # dark-scene rule uses literal levels 0-3 and bypasses this scale.
+        self.screen_scale = _clamp_int(self.screen_scale, 75, 100, 100)
+        self.idle_dim_minutes = _clamp_int(self.idle_dim_minutes, 1, 240, 5)
+        self.idle_off_minutes = _clamp_int(self.idle_off_minutes, 1, 480, 15)
+        if self.audio_style not in {"adaptive", "spectrum", "beat", "both", "pulse", "vu", "rainbow", "classic"}:
+            self.audio_style = "adaptive"
+        # Screen sync has one rule now: the most prominent vivid colour.
+        # Older "ambient" or "zones" settings are migrated instead of blending
+        # colours; this keyboard is single-zone.
+        if self.screen_mode != "dominant":
+            self.screen_mode = "dominant"
+        if self.screen_colour_mode not in {"nearest", "exact"}:
+            self.screen_colour_mode = "nearest"
+        if self.color_engine not in {"auto", "direct", "cli"}:
+            self.color_engine = "auto"
+        if self.last_mode not in {"solid", "effect", "audio", "screen", "off"}:
+            self.last_mode = "solid"
+        # Migrate the old on/off typing flag.  "always" is the same-colour
+        # brightness mode; "on" is the classic white flash.
+        if self.typing_mode not in {"off", "on", "always"}:
+            self.typing_mode = "always" if self.typing_pulse else "off"
+        self.typing_pulse = self.typing_mode != "off"
+
+    @property
+    def rgb(self) -> tuple[int, int, int]:
+        return tuple(self.solid_color)  # type: ignore[return-value]
+
+    def set_rgb(self, rgb: tuple[int, int, int] | list[int]) -> None:
+        self.solid_color = _clamp_rgb(rgb)
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "Settings":
+        allowed = {f.name for f in fields(cls)}
+        clean = {k: v for k, v in data.items() if k in allowed}
+        try:
+            return cls(**clean)
+        except (TypeError, ValueError):
+            return cls()
+
+
+def _clamp_int(value: Any, low: int, high: int, default: int) -> int:
+    try:
+        return max(low, min(high, int(value)))
+    except (TypeError, ValueError):
+        return default
+
+
+def _clamp_rgb(value: Any) -> list[int]:
+    try:
+        r, g, b = (int(v) for v in value[:3])
+        return [max(0, min(255, r)), max(0, min(255, g)), max(0, min(255, b))]
+    except (TypeError, ValueError, IndexError):
+        return [0, 120, 255]
+
+
+class SettingsStore:
+    """Thread-safe settings store with atomic writes."""
+
+    def __init__(self, path: Path | None = None) -> None:
+        self.path = path or SETTINGS_FILE
+        self._lock = threading.RLock()
+        self.corrupt = False
+        self.settings = self.load()
+
+    def load(self) -> Settings:
+        with self._lock:
+            self.corrupt = False
+            try:
+                if self.path.exists():
+                    # utf-8-sig tolerates a BOM written by PowerShell or Notepad.
+                    raw = json.loads(self.path.read_text(encoding="utf-8-sig"))
+                    if isinstance(raw, dict):
+                        return Settings.from_dict(raw)
+                    raise ValueError("settings root is not an object")
+            except Exception as exc:
+                # Corrupt settings should never prevent the app from starting,
+                # but do not silently restore a mode the user did not choose.
+                self.corrupt = True
+                log.warning("Could not read settings %s: %s", self.path, exc)
+                try:
+                    self.path.replace(self.path.with_suffix(".corrupt.json"))
+                except OSError:
+                    pass
+            return Settings()
+
+    def save(self) -> None:
+        with self._lock:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            data = json.dumps(self.settings.to_dict(), indent=2, ensure_ascii=False)
+            fd, tmp_name = tempfile.mkstemp(
+                prefix="settings.", suffix=".tmp", dir=str(self.path.parent)
+            )
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                    fh.write(data)
+                    fh.flush()
+                    os.fsync(fh.fileno())
+                os.replace(tmp_name, self.path)
+            finally:
+                try:
+                    os.unlink(tmp_name)
+                except OSError:
+                    pass
+
+    def update(self, **kwargs: Any) -> None:
+        with self._lock:
+            for key, value in kwargs.items():
+                if hasattr(self.settings, key):
+                    setattr(self.settings, key, value)
+            self.settings.normalise()
+            self.save()
+
+
+DATA_DIR.mkdir(parents=True, exist_ok=True)

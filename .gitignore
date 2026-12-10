@@ -1,0 +1,27 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+.venv/
+venv/
+.env
+
+# PyInstaller
+build/
+dist/
+*.spec.bak
+
+# Local development output
+analysis/
+legacy/
+screen_tests/
+*.log
+*.csv
+*.old
+build_log.txt
+
+# Editors / OS
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini

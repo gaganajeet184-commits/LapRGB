@@ -1,0 +1,7 @@
+numpy==2.4.4
+Pillow==12.2.0
+soundcard==0.4.6
+PyAudioWPatch==0.2.12.9
+sounddevice==0.5.5
+mss==10.2.0
+pystray==0.19.5
