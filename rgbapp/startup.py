@@ -74,6 +74,8 @@ def apply_startup(enabled: bool) -> None:
         script = f"""
 $ErrorActionPreference = 'Stop'
 $task = {_ps_quote(TASK_NAME)}
+$legacyTask = 'LapRGB 3-Zone'
+Unregister-ScheduledTask -TaskName $legacyTask -Confirm:$false -ErrorAction SilentlyContinue
 $exe = {_ps_quote(exe)}
 $arguments = {_ps_quote(arguments)}
 $workdir = {_ps_quote(workdir)}
@@ -91,6 +93,8 @@ exit 0
         script = f"""
 $ErrorActionPreference = 'Stop'
 $task = {_ps_quote(TASK_NAME)}
+$legacyTask = 'LapRGB 3-Zone'
+Unregister-ScheduledTask -TaskName $legacyTask -Confirm:$false -ErrorAction SilentlyContinue
 Unregister-ScheduledTask -TaskName $task -Confirm:$false -ErrorAction SilentlyContinue
 $runKey = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run'
 Remove-ItemProperty -Path $runKey -Name $task -ErrorAction SilentlyContinue

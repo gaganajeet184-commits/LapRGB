@@ -43,6 +43,7 @@ from .constants import (
     ENGINE_VERSION,
     MUTED,
     PER_KEY_SUPPORTED,
+    SUPPORT_QR_NAME,
     SUPPORT_URL,
     OFF,
     PRESETS,
@@ -82,6 +83,18 @@ FONT_MONO = "Consolas"
 SUPPORT_PROMPT_MIN_LAUNCHES = 6
 SUPPORT_PROMPT_COOLDOWN = 30 * 24 * 60 * 60
 SUPPORT_PROMPT_SNOOZE = 14 * 24 * 60 * 60
+
+
+def _visible_audio_styles() -> list[tuple[str, str, str]]:
+    return [item for item in AUDIO_STYLES if ZONE_EDITION or item[0] != "zones"]
+
+
+def _visible_screen_modes() -> list[tuple[str, str, str]]:
+    return [item for item in SCREEN_MODES if ZONE_EDITION or item[0] != "zones"]
+
+
+def _support_qr_path() -> Path:
+    return resource_path(SUPPORT_QR_NAME)
 
 
 # ---------------------------------------------------------------------------
@@ -432,6 +445,8 @@ class RGBApp:
         self._update_check_running = False
         self._support_toast: tk.Frame | None = None
         self._support_toast_job: str | None = None
+        self._support_qr_photo: Any = None
+        self._support_window: tk.Toplevel | None = None
 
         self._solid_rgb = list(self.settings.solid_color)
         self._zone_rgb = [list(colour) for colour in self.settings.zone_colors]
@@ -589,9 +604,9 @@ class RGBApp:
         tk.Label(
             titles,
             text=(
-                "3-zone RGB controller  ·  experimental hardware path"
+                "3-zone lighting layout  ·  one app for every device"
                 if ZONE_EDITION
-                else "Single-zone RGB controller  ·  direct hardware engine"
+                else "Single-zone lighting layout  ·  one app for every device"
             ),
             bg=BG_ALT,
             fg=MUTED,
@@ -834,7 +849,7 @@ class RGBApp:
             font=(FONT, 8),
             cursor="hand2",
         )
-        if SUPPORT_URL:
+        if SUPPORT_URL or _support_qr_path().exists():
             self.footer_support.pack(side="right", padx=(14, 0), pady=2)
         self.footer_engine_label = tk.Label(
             right, text="Engine: —", bg=BG_ALT, fg=DIM, font=(FONT, 8)
@@ -1815,10 +1830,11 @@ class RGBApp:
             analysis, text="Style", bg=CARD, fg=MUTED, font=(FONT, 9), anchor="w"
         ).pack(fill="x")
         self.audio_style_var = tk.StringVar()
-        self._audio_style_map = {label: key for key, label, _desc in AUDIO_STYLES}
+        styles = _visible_audio_styles()
+        self._audio_style_map = {label: key for key, label, _desc in styles}
         self.audio_style_combo = self._combo(
             analysis,
-            [label for _key, label, _desc in AUDIO_STYLES],
+            [label for _key, label, _desc in styles],
             self.audio_style_var,
             self._on_audio_style_changed,
             width=38,
@@ -1921,7 +1937,7 @@ class RGBApp:
         self.audio_capture_status.pack(fill="x", pady=(5, 0))
 
         # Restore the saved style label.
-        for key, label, desc in AUDIO_STYLES:
+        for key, label, desc in _visible_audio_styles():
             if key == self.settings.audio_style:
                 self.audio_style_var.set(label)
                 self.audio_style_desc.configure(text=desc)
@@ -2007,7 +2023,7 @@ class RGBApp:
         if not style:
             return
         self.settings.audio_style = style
-        for key, _label, desc in AUDIO_STYLES:
+        for key, _label, desc in _visible_audio_styles():
             if key == style:
                 self.audio_style_desc.configure(text=desc)
                 break
@@ -2076,11 +2092,12 @@ class RGBApp:
         tk.Label(
             settings_inner, text="Mode", bg=CARD, fg=MUTED, font=(FONT, 9), anchor="w"
         ).pack(fill="x")
-        self._screen_mode_map = {label: key for key, label, _desc in SCREEN_MODES}
+        modes = _visible_screen_modes()
+        self._screen_mode_map = {label: key for key, label, _desc in modes}
         self.screen_mode_var = tk.StringVar()
         self.screen_mode_combo = self._combo(
             settings_inner,
-            [label for _key, label, _desc in SCREEN_MODES],
+            [label for _key, label, _desc in modes],
             self.screen_mode_var,
             self._on_screen_mode_changed,
             width=34,
@@ -2231,7 +2248,7 @@ class RGBApp:
             wraplength=420,
         ).pack(fill="x", pady=(10, 0))
 
-        for key, label, desc in SCREEN_MODES:
+        for key, label, desc in _visible_screen_modes():
             if key == self.settings.screen_mode:
                 self.screen_mode_var.set(label)
                 self.screen_mode_desc.configure(text=desc)
@@ -2286,7 +2303,7 @@ class RGBApp:
         if not mode:
             return
         self.settings.screen_mode = mode
-        for key, _label, desc in SCREEN_MODES:
+        for key, _label, desc in _visible_screen_modes():
             if key == mode:
                 self.screen_mode_desc.configure(text=desc)
                 break
@@ -2360,6 +2377,65 @@ class RGBApp:
             startup, "Turn the keyboard backlight off when the app exits",
             self.power_exit_var, self._on_behavior_check
         ).pack(fill="x")
+
+        layout_outer, layout_card = self._card(inner, fill="x", pady=(0, 10))
+        self._card_title(
+            layout_card,
+            "Device setup",
+            "LapRGB detects the laptop keyboard automatically. You can override the "
+            "lighting layout if you want a different look or want 3-zone colours on "
+            "OpenRGB devices.",
+        )
+        self._layout_map = {
+            "Auto-detect (recommended)": "auto",
+            "Single-zone": "single",
+            "3-zone (experimental)": "triple",
+        }
+        self.layout_var = tk.StringVar()
+        for label, key in self._layout_map.items():
+            if key == self.settings.keyboard_layout:
+                self.layout_var.set(label)
+                break
+        else:
+            self.layout_var.set("Auto-detect (recommended)")
+        layout_row = tk.Frame(layout_card, bg=CARD)
+        layout_row.pack(fill="x")
+        self.layout_combo = self._combo(
+            layout_row,
+            list(self._layout_map.keys()),
+            self.layout_var,
+            None,
+            width=30,
+        )
+        self.layout_combo.pack(side="left", fill="x", expand=True)
+        self._button(
+            layout_row, "Save layout", self._save_layout, "secondary"
+        ).pack(side="left", padx=(6, 0))
+        self.layout_detected_label = tk.Label(
+            layout_card,
+            text="",
+            bg=CARD,
+            fg=MUTED,
+            font=(FONT, 8),
+            justify="left",
+            anchor="w",
+            wraplength=720,
+        )
+        self.layout_detected_label.pack(fill="x", pady=(6, 0))
+        tk.Label(
+            layout_card,
+            text=(
+                "Restart LapRGB after changing this setting. A single-zone laptop "
+                "can still use the 3-zone layout: the keyboard shows the averaged "
+                "colour, while OpenRGB devices can receive the separate zone colours."
+            ),
+            bg=CARD,
+            fg=DIM,
+            font=(FONT, 8),
+            justify="left",
+            anchor="w",
+            wraplength=720,
+        ).pack(fill="x", pady=(3, 0))
 
         typing_outer, typing = self._card(inner, fill="x", pady=(0, 10))
         self._card_title(
@@ -2516,6 +2592,31 @@ class RGBApp:
             lambda: webbrowser.open(OPENRGB_INSTALL_URL),
             "ghost",
         ).pack(side="left", padx=(6, 0))
+        mode_row = tk.Frame(sync, bg=CARD)
+        mode_row.pack(fill="x", pady=(6, 0))
+        tk.Label(
+            mode_row, text="Colour layout", bg=CARD, fg=MUTED, font=(FONT, 9)
+        ).pack(side="left")
+        self._openrgb_zone_map = {
+            "Auto (split when 3-zone)": "auto",
+            "Single colour": "average",
+            "Split left → right": "split",
+        }
+        self.openrgb_zone_var = tk.StringVar()
+        for label, key in self._openrgb_zone_map.items():
+            if key == self.settings.openrgb_zone_mode:
+                self.openrgb_zone_var.set(label)
+                break
+        else:
+            self.openrgb_zone_var.set("Auto (split when 3-zone)")
+        self.openrgb_zone_combo = self._combo(
+            mode_row,
+            list(self._openrgb_zone_map.keys()),
+            self.openrgb_zone_var,
+            self._on_openrgb_zone_mode,
+            width=28,
+        )
+        self.openrgb_zone_combo.pack(side="left", fill="x", expand=True, padx=(7, 0))
         self.openrgb_status_label = tk.Label(
             sync,
             text=(
@@ -2535,9 +2636,11 @@ class RGBApp:
             sync,
             text=(
                 "Setup: install OpenRGB, enable Settings → SDK Server in OpenRGB, "
-                "then turn this on. The bridge averages the three keyboard zones "
-                "into one colour for external devices; per-device mapping is not "
-                "assumed. It reconnects automatically and never blocks lighting."
+                "then turn this on. Auto mirrors one colour in single-zone layout "
+                "and splits the current left/centre/right colours across each "
+                "OpenRGB device in 3-zone layout. Use Single colour if a device "
+                "looks wrong; LED order varies between models. It reconnects "
+                "automatically and never blocks lighting."
             ),
             bg=CARD,
             fg=DIM,
@@ -2749,6 +2852,28 @@ class RGBApp:
                 parent=self.root,
             )
 
+    def _save_layout(self) -> None:
+        layout = self._layout_map.get(self.layout_var.get(), "auto")
+        old = self.settings.keyboard_layout
+        self.settings.keyboard_layout = layout
+        self._save_now()
+        self._update_kb_info()
+        if layout == old:
+            self._set_status("Keyboard layout unchanged", MUTED)
+            return
+        active = "3-zone" if ZONE_EDITION else "single-zone"
+        detected = self.keyboard.info.type_label
+        messagebox.showinfo(
+            "Keyboard layout saved",
+            "LapRGB will use this layout after it restarts.\n\n"
+            f"Saved preference: {self.layout_var.get()}\n"
+            f"Current layout: {active}\n"
+            f"Detected keyboard: {detected}\n\n"
+            "Close LapRGB from the tray and open it again to apply the change.",
+            parent=self.root,
+        )
+        self._set_status("Layout saved — restart to apply", WARNING)
+
     def _apply_engine(self) -> None:
         label = self.engine_var.get()
         mode = self._engine_map.get(label, "auto")
@@ -2797,6 +2922,13 @@ class RGBApp:
                 )
         except Exception:
             pass
+
+    def _on_openrgb_zone_mode(self) -> None:
+        mode = self._openrgb_zone_map.get(self.openrgb_zone_var.get(), "auto")
+        self.settings.openrgb_zone_mode = mode
+        self._schedule_save()
+        self.effects.refresh()
+        self._set_status("OpenRGB colour layout updated", ACCENT)
 
     def _apply_openrgb_settings(self) -> None:
         host = self.openrgb_host_var.get().strip() or "127.0.0.1"
@@ -2856,10 +2988,8 @@ class RGBApp:
             page,
             "About",
             (
-                "Experimental 3-zone edition for supported CLEVO P650RS / P775 "
-                "keyboards. Single-zone hardware still works as a fallback."
-                if ZONE_EDITION
-                else "Built for a CLEVO A715XX / Acer Aspire A715-79G single-zone RGB keyboard."
+                "One app for single-zone and 3-zone CLEVO / Tongfang keyboards. "
+                "Auto-detects the keyboard; change the lighting layout in Settings."
             ),
         )
         scroll = ScrollFrame(page, bg=BG)
@@ -2890,14 +3020,14 @@ class RGBApp:
             hero,
             text=(
                 "An all-in-one RGB control and syncing app for CLEVO/Tongfang laptops. "
-                "This edition drives independent left, centre and right zones through "
-                "the CLEVO WMI path, with DLL/CLI fallback, three-zone screen sync, "
-                "audio sync and OpenRGB device matching in one tray app."
+                "This lighting layout drives independent left, centre and right zones "
+                "through the CLEVO WMI path, with DLL/CLI fallback, three-zone screen "
+                "sync, audio sync and OpenRGB device matching in one tray app."
                 if ZONE_EDITION
                 else "An all-in-one RGB control and syncing app for CLEVO/Tongfang laptops. "
-                "It talks to the InsydeDCHU DLL directly, keeps the UI responsive, and "
-                "combines patterns, screen sync, audio sync, typing reactions and "
-                "OpenRGB device matching in one tray app."
+                "This lighting layout uses the InsydeDCHU direct path, keeps the UI "
+                "responsive, and combines patterns, screen sync, audio sync, typing "
+                "reactions and OpenRGB device matching in one tray app."
             ),
             bg=CARD,
             fg=MUTED,
@@ -2914,7 +3044,7 @@ class RGBApp:
         self._button(
             row, "Open engine on GitHub", lambda: webbrowser.open(ENGINE_REPO), "secondary"
         ).pack(side="left")
-        if SUPPORT_URL:
+        if SUPPORT_URL or _support_qr_path().exists():
             self._button(
                 row, "Support LapRGB", self._open_support, "secondary"
             ).pack(side="left", padx=(6, 0))
@@ -2923,6 +3053,7 @@ class RGBApp:
         self._card_title(hardware, "Hardware")
         self.about_model = self._info_row(hardware, "Model")
         self.about_type = self._info_row(hardware, "Keyboard")
+        self.about_layout = self._info_row(hardware, "Lighting layout")
         self.about_channel = self._info_row(hardware, "Channel")
         self.about_mode = self._info_row(hardware, "Engine mode")
         self.about_dll = self._info_row(hardware, "DLL")
@@ -2935,12 +3066,8 @@ class RGBApp:
             engine,
             text=(
                 f"Official engine: {ENGINE_NAME} {ENGINE_VERSION}\n"
-                + (
-                    "3-zone protocol: CLEVO_GET.SetKBLED via WMI (CLEVOMOF.dll)\n"
-                    if ZONE_EDITION
-                    else "Protocol: Insyde DCHU SetDCHU_Data (command 0x67)\n"
-                )
-                + "Audio: WASAPI loopback via soundcard, with PyAudioWPatch and "
+                "Keyboard: Insyde DCHU direct path, plus CLEVO 3-zone WMI and CLI fallback\n"
+                "Audio: WASAPI loopback via soundcard, with PyAudioWPatch and "
                 "sounddevice fallbacks\n"
                 "Screen: mss capture with salience-weighted vivid-colour sampling\n"
                 "Other RGB: optional OpenRGB SDK bridge on a background thread\n"
@@ -2980,15 +3107,16 @@ class RGBApp:
             wraplength=720,
         ).pack(fill="x")
 
-        if SUPPORT_URL:
+        support_qr = _support_qr_path()
+        if SUPPORT_URL or support_qr.exists():
             support_outer, support = self._card(inner, fill="x", pady=(10, 0))
             self._card_title(support, "Support LapRGB")
             tk.Label(
                 support,
                 text=(
                     "LapRGB is free and made in my spare time. If it has made your "
-                    "keyboard setup better, you can use the public support page. "
-                    "No pressure — nothing is blocked."
+                    "keyboard setup better, you can buy me a coffee. No pressure — "
+                    "nothing is blocked."
                 ),
                 bg=CARD,
                 fg=MUTED,
@@ -2997,11 +3125,41 @@ class RGBApp:
                 anchor="w",
                 wraplength=720,
             ).pack(fill="x")
-            support_row = tk.Frame(support, bg=CARD)
-            support_row.pack(anchor="w", pady=(9, 0))
-            self._button(
-                support_row, "Open support page", self._open_support, "primary"
-            ).pack(side="left")
+            if support_qr.exists():
+                try:
+                    from PIL import Image, ImageTk
+
+                    image = Image.open(support_qr).convert("RGB")
+                    image.thumbnail((190, 190), Image.Resampling.LANCZOS)
+                    self._support_qr_photo = ImageTk.PhotoImage(image)
+                    tk.Label(
+                        support,
+                        image=self._support_qr_photo,
+                        bg=CARD,
+                        bd=0,
+                        highlightthickness=0,
+                    ).pack(anchor="w", pady=(10, 4))
+                except Exception:
+                    log.debug("Could not load the support QR image", exc_info=True)
+                tk.Label(
+                    support,
+                    text=(
+                        "Scan with GPay, PhonePe, Paytm or any UPI app. "
+                        "UPI payments are India-only; cards are not accepted here."
+                    ),
+                    bg=CARD,
+                    fg=MUTED,
+                    font=(FONT, 8),
+                    justify="left",
+                    anchor="w",
+                    wraplength=720,
+                ).pack(fill="x")
+            if SUPPORT_URL:
+                support_row = tk.Frame(support, bg=CARD)
+                support_row.pack(anchor="w", pady=(9, 0))
+                self._button(
+                    support_row, "Open support page", self._open_support, "primary"
+                ).pack(side="left")
 
     def _info_row(self, parent: tk.Widget, label: str) -> tk.Label:
         row = tk.Frame(parent, bg=CARD)
@@ -3488,6 +3646,10 @@ class RGBApp:
     # Support prompt
     # ------------------------------------------------------------------
     def _open_support(self) -> None:
+        qr = _support_qr_path()
+        if qr.exists():
+            self._show_support_qr(qr)
+            return
         if not SUPPORT_URL:
             return
         try:
@@ -3495,8 +3657,78 @@ class RGBApp:
         except Exception:
             log.debug("Could not open the support page", exc_info=True)
 
+    def _show_support_qr(self, path: Path) -> None:
+        if self._support_window is not None:
+            try:
+                self._support_window.lift()
+                self._support_window.focus_force()
+            except Exception:
+                pass
+            return
+        try:
+            from PIL import Image, ImageTk
+
+            window = tk.Toplevel(self.root)
+            self._support_window = window
+            window.title(f"Support {APP_NAME}")
+            window.configure(bg=BG)
+            window.resizable(False, False)
+            window.transient(self.root)
+            window.attributes("-topmost", True)
+            frame = tk.Frame(window, bg=CARD, padx=22, pady=18)
+            frame.pack(fill="both", expand=True, padx=12, pady=12)
+            tk.Label(
+                frame,
+                text="Support LapRGB",
+                bg=CARD,
+                fg=TEXT,
+                font=(FONT_SEMI, 15),
+            ).pack(anchor="w")
+            tk.Label(
+                frame,
+                text=(
+                    "Scan this QR code with GPay, PhonePe, Paytm or any UPI app. "
+                    "UPI payments are India-only. Thank you!"
+                ),
+                bg=CARD,
+                fg=MUTED,
+                font=(FONT, 9),
+                justify="left",
+                anchor="w",
+                wraplength=300,
+            ).pack(anchor="w", pady=(4, 10))
+            image = Image.open(path).convert("RGB")
+            image.thumbnail((260, 260), Image.Resampling.LANCZOS)
+            self._support_qr_photo = ImageTk.PhotoImage(image)
+            tk.Label(
+                frame,
+                image=self._support_qr_photo,
+                bg=CARD,
+                bd=0,
+                highlightthickness=0,
+            ).pack(anchor="center", pady=(0, 10))
+
+            def close() -> None:
+                self._support_window = None
+                window.destroy()
+
+            self._button(frame, "Close", close, "secondary").pack(anchor="center")
+            window.protocol("WM_DELETE_WINDOW", close)
+            window.update_idletasks()
+            x = self.root.winfo_rootx() + max(
+                0, (self.root.winfo_width() - window.winfo_width()) // 2
+            )
+            y = self.root.winfo_rooty() + max(
+                0, (self.root.winfo_height() - window.winfo_height()) // 2
+            )
+            window.geometry(f"+{x}+{y}")
+            window.focus_force()
+        except Exception:
+            log.debug("Could not show the support QR window", exc_info=True)
+            self._support_window = None
+
     def _maybe_show_support_prompt(self) -> None:
-        if not SUPPORT_URL:
+        if not (SUPPORT_URL or _support_qr_path().exists()):
             return
         if self._closing or self._support_toast is not None:
             return
@@ -3539,8 +3771,8 @@ class RGBApp:
             inner,
             text=(
                 "LapRGB is free and made in my spare time. If it has made your "
-                "keyboard setup better, you can use the public support page. "
-                "No pressure — nothing is blocked."
+                "keyboard setup better, you can scan the support QR in the About "
+                "page. No pressure — nothing is blocked."
             ),
             bg=CARD,
             fg=MUTED,
@@ -3552,7 +3784,7 @@ class RGBApp:
 
         row = tk.Frame(inner, bg=CARD)
         row.pack(fill="x")
-        self._button(row, "Support page", self._open_support, "primary").pack(side="left")
+        self._button(row, "Support LapRGB", self._open_support, "primary").pack(side="left")
         self._button(row, "Maybe later", self._snooze_support, "ghost").pack(
             side="left", padx=(6, 0)
         )
@@ -3781,8 +4013,9 @@ class RGBApp:
             self.kb_sidebar_detail.configure(
                 text=f"{info.type_label}\n{status.get('mode', 'none').upper()}"
             )
+            active_layout = "3-zone" if ZONE_EDITION else "single-zone"
             self.footer_kb_label.configure(
-                text=f"{info.model_name}  ·  {info.type_label}"
+                text=f"{info.model_name}  ·  {info.type_label}  ·  {active_layout} layout"
             )
             self.solid_kb_info.configure(
                 text=(
@@ -3817,18 +4050,38 @@ class RGBApp:
                     f"CLI: {status.get('cli_path') or '—'}"
                 )
             )
+            if hasattr(self, "layout_detected_label"):
+                preference = self._layout_map.get(self.layout_var.get(), "auto")
+                self.layout_detected_label.configure(
+                    text=(
+                        f"Detected keyboard: {info.type_label}  ·  "
+                        f"active layout: {active_layout}  ·  "
+                        f"saved preference: {preference}"
+                    )
+                )
             self.about_model.configure(text=f"{info.model_name}  ({info.model_id_hex})")
             self.about_type.configure(text=info.type_label)
+            self.about_layout.configure(
+                text=(
+                    f"{active_layout} lighting"
+                    + (
+                        "  ·  keyboard panels average to one colour"
+                        if ZONE_EDITION and not self.keyboard.supports_zones
+                        else ""
+                    )
+                )
+            )
             self.about_channel.configure(text=info.channel)
             self.about_mode.configure(text=str(status.get("mode", "none")))
             self.about_dll.configure(text=status.get("dll_path") or "not found")
             self.about_wmi.configure(text=wmi_detail)
             self.about_cli.configure(text=status.get("cli_path") or "not found")
             if hasattr(self, "zones_hw_note"):
-                if status.get("wmi") and info.keyboard_type != "single":
+                if info.keyboard_type == "triple" and status.get("wmi"):
                     note = (
-                        "3-zone WMI is available. The three colour pickers below "
-                        "control the keyboard's left, centre and right zones."
+                        "3-zone keyboard detected and the WMI path is ready. The "
+                        "three colour pickers below control the keyboard's left, "
+                        "centre and right zones."
                     )
                 elif info.keyboard_type == "triple":
                     note = (
@@ -3838,9 +4091,11 @@ class RGBApp:
                     )
                 elif info.keyboard_type == "single":
                     note = (
-                        "This laptop reports a single-zone keyboard. The 3-zone "
-                        "controls will be averaged to one colour. This edition is "
-                        "intended for supported 3-zone CLEVO models."
+                        "3-zone layout is active, but this laptop reports a "
+                        "single-zone keyboard. The keyboard shows the averaged "
+                        "colour; OpenRGB devices can still receive the three "
+                        "separate zone colours. Choose Single-zone in Settings if "
+                        "you do not need the extra controls."
                     )
                 else:
                     note = (

@@ -3,17 +3,31 @@
 LapRGB is free, open source, and made in spare time. Every feature works without
 donating, and the app never blocks features or invents an urgent deadline.
 
-## 🚧 Public support page not configured
+## 📱 UPI QR (India only)
 
-There is currently **no public payment page** for LapRGB. No UPI ID, QR code,
-Razorpay link or other payment detail is published here or in the app.
+If LapRGB has made your setup better, you can scan this QR with GPay, PhonePe,
+Paytm, or any UPI app:
 
-Please do not send money to any payment link, QR code or UPI ID claiming to
+<p align="center">
+  <img src="assets/support-upi-qr.png" alt="Scan to support LapRGB via UPI" width="240">
+</p>
+
+**UPI payments are India-only.** International cards are not accepted yet. The
+QR uses a UPI handle; no phone number, balance, or payment screenshot is
+published. Donations are optional and never unlock or block a feature.
+
+## 🧾 What is not available yet
+
+A public Razorpay/card payment page is **not configured**. Accepting
+international cards needs an Indian payment aggregator with the required
+KYC/PAN setup. If that becomes available, it will be linked here and in the
+app's About page.
+
+Please do not send money to any payment link, QR code, or UPI ID claiming to
 represent LapRGB unless it is linked from this repository or the app's About
-page. When a compliant public Razorpay payment page is active, it will be added
-here and in the app.
+page.
 
-## 🙏 Thank you
+## ⭐ Thank you
 
 Thank you for using LapRGB, reporting bugs, and helping improve hardware
 compatibility. Starring the repository and sharing it with other CLEVO/Tongfang

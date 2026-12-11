@@ -1,9 +1,9 @@
-# 📦 Third-party notices
+# 📄 Third-party notices
 
 LapRGB includes or depends on the following third-party components. They are
 not covered by LapRGB's MIT license.
 
-## ⚙️ CLEVO Keyboard Colour engine
+## 🎹 CLEVO Keyboard Colour engine
 
 - Project: https://github.com/DeviceIoControl/CppKeyboardColour
 - Author: DeviceIoControl
@@ -24,7 +24,7 @@ project's current terms first.
 The protocol documentation and reference implementation are credited as the
 source of the keyboard command format used by the engine.
 
-## 🧰 Vendor support libraries
+## 🧩 Vendor support libraries
 
 - `CLEVOMOF.dll`
 - `InsydeDCHU.dll`
@@ -42,9 +42,9 @@ only because the official engine expects them at runtime.
 - Author: jath03 and contributors
 - Python package: `openrgb-python` 0.3.8
 
-The optional bridge mirrors LapRGB's current colour to devices already managed
-by OpenRGB. OpenRGB itself is a separate application and is not bundled or
-installed by LapRGB.
+The optional bridge mirrors LapRGB's current colour, or a left-to-right zone
+blend, to devices already managed by OpenRGB. OpenRGB itself is a separate
+application and is not bundled or installed by LapRGB.
 
 ## 🐍 Python dependencies
 

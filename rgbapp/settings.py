@@ -1,4 +1,4 @@
-"""Persistent settings stored as JSON in the selected edition's data folder."""
+"""Persistent settings stored as JSON in LapRGB's per-user data folder."""
 
 from __future__ import annotations
 
@@ -14,7 +14,6 @@ from .constants import (
     DATA_DIR,
     EFFECT_BY_ID,
     SETTINGS_FILE,
-    ZONE_EDITION,
     ZONE_EFFECT_BY_ID,
 )
 from .log import get_logger
@@ -26,8 +25,8 @@ log = get_logger("settings")
 class Settings:
     # Appearance / current state
     solid_color: list[int] = field(default_factory=lambda: [0, 120, 255])
-    # 3-zone edition only.  Kept in the shared settings schema so switching
-    # between builds never loses the selected zone colours.
+    # Three-zone layout colours.  Kept even in single-zone mode so switching
+    # layouts never loses the selected zone palette.
     zone_colors: list[list[int]] = field(
         default_factory=lambda: [[255, 0, 0], [0, 255, 64], [0, 0, 255]]
     )
@@ -73,6 +72,7 @@ class Settings:
     idle_off_minutes: int = 15
 
     # Engine
+    keyboard_layout: str = "auto"     # auto | single | triple
     color_engine: str = "auto"        # auto | direct | wmi | cli
     check_updates: bool = True
     cached_model_id: str = ""
@@ -84,6 +84,7 @@ class Settings:
     openrgb_sync: bool = False
     openrgb_host: str = "127.0.0.1"
     openrgb_port: int = 6742
+    openrgb_zone_mode: str = "auto"   # auto | average | split
 
     # Support prompt.  Kept deliberately quiet: no first-run popup, no
     # repeated nagging, and a permanent opt-out.
@@ -92,7 +93,7 @@ class Settings:
     support_prompt_disabled: bool = False
 
     # Internal
-    schema: int = 3
+    schema: int = 4
 
     def __post_init__(self) -> None:
         self.normalise()
@@ -126,6 +127,7 @@ class Settings:
         self.support_prompt_disabled = bool(self.support_prompt_disabled)
         audio_styles = {
             "adaptive",
+            "zones",
             "spectrum",
             "beat",
             "both",
@@ -134,19 +136,17 @@ class Settings:
             "rainbow",
             "classic",
         }
-        if ZONE_EDITION:
-            audio_styles.add("zones")
         if self.audio_style not in audio_styles:
             self.audio_style = "adaptive"
-        # The single-zone edition keeps one screen colour.  The 3-zone edition
-        # can sample the left/centre/right thirds of the frame separately.
-        if ZONE_EDITION:
-            if self.screen_mode not in {"dominant", "zones"}:
-                self.screen_mode = "dominant"
-        elif self.screen_mode != "dominant":
+        # Both layouts are valid in the shared settings schema.  main.py
+        # clamps zone-only choices when the user has selected a single-zone
+        # layout, so switching back to 3-zone does not erase them permanently.
+        if self.screen_mode not in {"dominant", "zones"}:
             self.screen_mode = "dominant"
         if self.screen_colour_mode not in {"nearest", "exact"}:
             self.screen_colour_mode = "nearest"
+        if self.keyboard_layout not in {"auto", "single", "triple"}:
+            self.keyboard_layout = "auto"
         if self.color_engine not in {"auto", "direct", "wmi", "cli"}:
             self.color_engine = "auto"
         self.openrgb_sync = bool(self.openrgb_sync)
@@ -154,14 +154,12 @@ class Settings:
         if not self.openrgb_host:
             self.openrgb_host = "127.0.0.1"
         self.openrgb_port = _clamp_int(self.openrgb_port, 1, 65535, 6742)
-        allowed_modes = {"solid", "effect", "audio", "screen", "off"}
-        if ZONE_EDITION:
-            allowed_modes.add("zones")
+        if self.openrgb_zone_mode not in {"auto", "average", "split"}:
+            self.openrgb_zone_mode = "auto"
+        allowed_modes = {"solid", "effect", "audio", "screen", "off", "zones"}
         if self.last_mode not in allowed_modes:
             self.last_mode = "solid"
-        if self.last_effect not in EFFECT_BY_ID and not (
-            ZONE_EDITION and self.last_effect in ZONE_EFFECT_BY_ID
-        ):
+        if self.last_effect not in EFFECT_BY_ID and self.last_effect not in ZONE_EFFECT_BY_ID:
             self.last_effect = "breathe"
         # Migrate the old on/off typing flag.  "always" is the same-colour
         # brightness mode; "on" is the classic white flash.

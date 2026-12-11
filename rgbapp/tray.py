@@ -8,10 +8,14 @@ from typing import Callable
 
 from PIL import Image, ImageDraw
 
-from .constants import APP_NAME, SUPPORT_URL, ZONE_EDITION
+from .constants import APP_NAME, SUPPORT_QR_NAME, SUPPORT_URL, TRAY_ICON_ID, ZONE_EDITION, resource_path
 from .log import get_logger
 
 log = get_logger("tray")
+
+
+def _support_available() -> bool:
+    return bool(SUPPORT_URL) or resource_path(SUPPORT_QR_NAME).exists()
 
 try:
     import pystray
@@ -72,7 +76,7 @@ class TrayIcon:
             return True
         try:
             self._icon = pystray.Icon(
-                "laprgb",
+                TRAY_ICON_ID,
                 make_icon(self._last_color, 32),
                 APP_NAME,
                 menu=self._build_menu(),
@@ -192,8 +196,8 @@ class TrayIcon:
             item("Power Off", "power_off"),
             Menu.SEPARATOR,
         ]
-        if SUPPORT_URL:
-            tail_items.append(item("♥ Support LapRGB", "support"))
+        if _support_available():
+            tail_items.append(item("Support LapRGB", "support"))
         tail_items.append(item("Exit", "exit"))
         return Menu(
             item(f"Open {APP_NAME}", "show", None, default=True),

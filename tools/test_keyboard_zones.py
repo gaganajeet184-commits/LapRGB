@@ -7,7 +7,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from rgbapp.keyboard import WMIKeyboard  # noqa: E402
+from rgbapp.keyboard import WMIKeyboard, resolve_zone_count  # noqa: E402
 
 
 def check(zone: int, colour: tuple[int, int, int], expected: int) -> None:
@@ -19,7 +19,22 @@ def check(zone: int, colour: tuple[int, int, int], expected: int) -> None:
         )
 
 
+def check_layout(requested: str, hardware: str, wmi: bool, expected: int) -> None:
+    actual = resolve_zone_count(requested, hardware, wmi)
+    if actual != expected:
+        raise AssertionError(
+            f"layout {requested}/{hardware}/wmi={wmi}: expected {expected}, got {actual}"
+        )
+
+
 def main() -> int:
+    check_layout("auto", "single", False, 1)
+    check_layout("auto", "single", True, 1)
+    check_layout("auto", "triple", False, 3)
+    check_layout("auto", "unknown", False, 1)
+    check_layout("auto", "unknown", True, 3)
+    check_layout("single", "triple", True, 1)
+    check_layout("triple", "single", False, 3)
     # Layout is (zone << 24) | (blue << 16) | (red << 8) | green.
     check(0xF0, (255, 0, 0), 0xF000FF00)
     check(0xF0, (0, 255, 0), 0xF00000FF)

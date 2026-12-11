@@ -3,8 +3,8 @@
 Run:
     python tools/test_zone_effects.py
 
-The test sets LAPRGB_EDITION before importing the app, so it does not touch the
-single-zone data folder or any real keyboard hardware.
+The test selects the runtime 3-zone layout before importing the UI/effects, so
+it does not touch the single-zone data folder or any real keyboard hardware.
 """
 
 from __future__ import annotations
@@ -18,13 +18,15 @@ from types import SimpleNamespace
 
 import numpy as np
 
-os.environ["LAPRGB_EDITION"] = "3zone"
 os.environ.setdefault(
     "LAPRGB_DATA_DIR", str(Path(tempfile.gettempdir()) / "laprgb-zone-tests")
 )
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from rgbapp.constants import ZONE_EDITION  # noqa: E402
+import rgbapp.constants as constants  # noqa: E402
+
+constants.ZONE_EDITION = True
+
 from rgbapp.effects import EffectEngine, ZONE_EFFECT_FUNCS, average_color  # noqa: E402
 from rgbapp.screen import ScreenEngine  # noqa: E402
 from rgbapp.settings import Settings  # noqa: E402
@@ -49,7 +51,7 @@ def test_steady_zones() -> None:
     engine.settings.zone_colors = [[255, 0, 0], [0, 255, 64], [0, 0, 255]]
     engine._mode = "zones"
     color, zones = engine._render(time.perf_counter())
-    assert ZONE_EDITION
+    assert constants.ZONE_EDITION
     if zones is None or len(zones) != 3:
         raise AssertionError(f"expected three zones, got {zones}")
     assert_rgb(zones[0], (255, 0, 0), "left zone")

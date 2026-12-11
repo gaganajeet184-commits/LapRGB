@@ -1,12 +1,12 @@
-"""Offline UI construction smoke test for either LapRGB edition.
+"""Offline UI construction smoke test for both runtime layouts.
 
-Run with the desired edition selected:
+Run with the desired layout selected:
 
     python tools\\test_ui_smoke.py
-    set LAPRGB_EDITION=3zone && python tools\\test_ui_smoke.py
+    set LAPRGB_TEST_LAYOUT=triple && python tools\\test_ui_smoke.py
 
 The test builds the real Tk window with a temporary data folder, visits every
-page, checks edition-specific controls, and exits without starting the tray,
+page, checks layout-specific controls, and exits without starting the tray,
 hardware polling, audio capture, or screen capture.
 """
 
@@ -26,13 +26,17 @@ os.environ["LAPRGB_DATA_DIR"] = _DATA.name
 
 import tkinter as tk  # noqa: E402
 
+import rgbapp.constants as constants  # noqa: E402
 from rgbapp.audio import AudioEngine  # noqa: E402
-from rgbapp.constants import APP_NAME, ZONE_EDITION  # noqa: E402
-from rgbapp.effects import EffectEngine  # noqa: E402
 from rgbapp.hooks import Hooks  # noqa: E402
 from rgbapp.keyboard import KeyboardController  # noqa: E402
 from rgbapp.screen import ScreenEngine  # noqa: E402
 from rgbapp.settings import SettingsStore  # noqa: E402
+
+constants.ZONE_EDITION = os.environ.get("LAPRGB_TEST_LAYOUT") == "triple"
+
+from rgbapp.constants import APP_NAME  # noqa: E402
+from rgbapp.effects import EffectEngine  # noqa: E402
 from rgbapp.ui import RGBApp  # noqa: E402
 
 
@@ -69,7 +73,15 @@ def main() -> int:
         app.show_page(name, save=False)
         root.update_idletasks()
 
-    if ZONE_EDITION:
+    if (ROOT / "assets" / "support-upi-qr.png").exists():
+        app._open_support()
+        root.update_idletasks()
+        if app._support_window is None:
+            raise AssertionError("support QR window did not open")
+        app._support_window.destroy()
+        app._support_window = None
+
+    if constants.ZONE_EDITION:
         if len(app._zone_canvases) != 3:
             raise AssertionError("3-zone UI did not create three zone canvases")
         if "zones" not in app.pages:

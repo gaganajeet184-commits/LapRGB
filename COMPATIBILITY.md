@@ -1,7 +1,7 @@
 # 🧩 Compatibility and requirements
 
-Last updated: 10 December 2026  
-Bundled engine: **CLEVO Keyboard Colour 1.26.1208**  
+Last updated: 11 December 2026<br>
+Bundled engine: **CLEVO Keyboard Colour 1.26.1208**<br>
 Upstream release: [v1.26.1208](https://github.com/DeviceIoControl/CppKeyboardColour/releases/tag/v1.26.1208)
 
 LapRGB is a front-end for the upstream **CLEVO Keyboard Colour** engine. Hardware
@@ -13,23 +13,27 @@ interface.
 
 ## 📋 Requirements
 
-| Requirement | Single-zone edition | 3-zone edition |
-|---|---|---|
-| Operating system | Windows 10 or 11, 64-bit | Windows 10 or 11, 64-bit |
-| Permissions | Administrator/UAC | Administrator/UAC |
-| Laptop | CLEVO/Tongfang-based with a supported RGB keyboard | CLEVO/Tongfang-based with a **3-zone** RGB keyboard |
-| Hardware library | `InsydeDCHU.dll` (bundled) | `CLEVOMOF.dll` registered for WMI (bundled copy included) |
-| Keyboard layout | 1-zone RGB | 3 independent zones |
-| Per-key RGB | Not supported | Not supported |
+| Requirement | LapRGB |
+|---|---|
+| Operating system | Windows 10 or 11, 64-bit |
+| Permissions | Administrator/UAC |
+| Laptop | CLEVO/Tongfang-based with a supported RGB keyboard |
+| Single-zone path | `InsydeDCHU.dll` (bundled) |
+| 3-zone path | `CLEVOMOF.dll` registered for WMI (bundled copy included) |
+| Keyboard layout | Auto-detected; user can override single-zone or 3-zone |
+| Per-key RGB | Not supported |
 
 Additional notes:
 
 - The keyboard must be the laptop's built-in RGB keyboard. The engine controls
   the embedded controller, not a USB gaming keyboard.
-- The 3-zone edition needs the `CLEVO_GET` WMI class and `CLEVOMOF.dll`. Many
+- The 3-zone path needs the `CLEVO_GET` WMI class and `CLEVOMOF.dll`. Many
   laptops get this from the vendor's Control Center. LapRGB does **not** modify
   the registry automatically. If WMI is unavailable, the app falls back to the
   official command-line engine when it can.
+- A single-zone laptop can still use the 3-zone lighting layout. The keyboard
+  shows the averaged colour; OpenRGB devices can receive the separate zone
+  colours.
 - OpenRGB device matching is optional. It requires OpenRGB to be running with
   its SDK server enabled. OpenRGB is not bundled.
 - Audio Sync needs a working Windows playback device. Screen Sync needs a
@@ -42,16 +46,16 @@ Additional notes:
 | Device | Model ID | Keyboard | Status |
 |---|---|---|---|
 | Acer Aspire A715-79G | `0xA554` | Single-zone RGB | Tested by the maintainer on Windows 11 x64 |
-| CLEVO P650RS-G | `0x6A01`, `0x6A02` | 3-zone RGB | Engine-supported; LapRGB 3-zone build awaiting physical validation |
-| CLEVO P775TXX | `0x7709` | 3-zone RGB | Engine-supported; LapRGB 3-zone build awaiting physical validation |
+| CLEVO P650RS-G | `0x6A01`, `0x6A02` | 3-zone RGB | Engine-supported; 3-zone layout awaiting physical validation |
+| CLEVO P775TXX | `0x7709` | 3-zone RGB | Engine-supported; 3-zone layout awaiting physical validation |
 
 Community test reports are welcome. Include the laptop model, model ID from
-`CLEVO_KeyboardColour.exe --model`, Windows version, edition used, and whether
-the WMI path or CLI fallback was active.
+`CLEVO_KeyboardColour.exe --model`, Windows version, active lighting layout, and
+whether the WMI path or CLI fallback was active.
 
 ---
 
-## 💻 Models supported by the bundled engine
+## 🖥️ Models supported by the bundled engine
 
 The following model IDs are listed by upstream release v1.26.1208. They are
 recognised by the bundled engine; lighting layout and zone count still depend on
@@ -80,13 +84,14 @@ the exact laptop configuration.
 | CLEVO NP55HXX | `0x8511` | Treated as single-zone |
 | CLEVO NP50RNX | `0x5630` | Treated as single-zone |
 
-If your laptop reports a 3-zone keyboard but LapRGB labels it single-zone, open
-an issue with the model ID and WMI status. The zone classification is kept in
-`rgbapp/constants.py`.
+If your laptop reports a 3-zone keyboard but LapRGB labels it single-zone, first
+choose **Settings → Device setup → 3-zone (experimental)** and restart. If that
+does not work, open an issue with the model ID and WMI status. The zone
+classification is kept in `rgbapp/constants.py`.
 
 ---
 
-## 🔍 Check your model ID
+## 🔎 Check your model ID
 
 Run the bundled engine as administrator:
 
@@ -119,7 +124,7 @@ fixes hardware handling.
    `rgbapp/constants.py`.
 5. Update `ENGINE_VERSION`, this file, `README.md`, and
    `THIRD_PARTY_NOTICES.md`.
-6. Run the offline tests, both UI smoke tests, and rebuild both editions.
+6. Run the offline tests, both UI layout smoke tests, and rebuild `LapRGB.exe`.
 
 The scheduled **Check upstream engine** workflow runs the same checker weekly
 and opens a GitHub issue when a new upstream release is available. The in-app

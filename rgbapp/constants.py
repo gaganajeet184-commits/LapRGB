@@ -3,24 +3,21 @@
 from __future__ import annotations
 
 import os
+import shutil
 import sys
 from pathlib import Path
 
-# The source tree produces two editions.  The 3-zone entry point sets
-# LAPRGB_EDITION=3zone before importing this module, so the single-zone build
-# keeps its original data folder and startup task.
-_EDITION_RAW = os.environ.get("LAPRGB_EDITION", "single").strip().lower()
-ZONE_EDITION = _EDITION_RAW in {"3", "3zone", "triple", "multi", "multizone"}
-APP_NAME = "LapRGB 3-Zone" if ZONE_EDITION else "LapRGB"
-APP_VERSION = "2.1.0"
-APP_TAGLINE = (
-    "Three-zone RGB control and syncing for CLEVO / Tongfang laptops"
-    if ZONE_EDITION
-    else "All-in-one RGB control and syncing for CLEVO / Tongfang laptops"
-)
-SINGLE_INSTANCE_NAME = "LapRGB_3Zone_SingleInstance" if ZONE_EDITION else "LapRGB_SingleInstance"
-STARTUP_TASK_NAME = "LapRGB 3-Zone" if ZONE_EDITION else "LapRGB"
-TRAY_ICON_ID = "laprgb-3zone" if ZONE_EDITION else "laprgb"
+# One application, one identity.  ``ZONE_EDITION`` is a runtime switch set by
+# main.py after the keyboard is detected (or after the user's saved layout
+# preference is read).  UI/effects/tray modules are imported after that switch
+# so both layouts can share the same EXE, data folder, startup task and mutex.
+ZONE_EDITION = False
+APP_NAME = "LapRGB"
+APP_VERSION = "2.2.0"
+APP_TAGLINE = "All-in-one RGB control and syncing for CLEVO / Tongfang laptops"
+SINGLE_INSTANCE_NAME = "LapRGB_SingleInstance"
+STARTUP_TASK_NAME = "LapRGB"
+TRAY_ICON_ID = "laprgb"
 
 ENGINE_NAME = "CLEVO Keyboard Colour"
 ENGINE_VERSION = "1.26.1208"
@@ -28,9 +25,11 @@ ENGINE_REPO = "https://github.com/DeviceIoControl/CppKeyboardColour"
 ENGINE_RELEASES = ENGINE_REPO + "/releases/latest"
 
 PROTOCOL_REPO = "https://github.com/silent-ram/ClevoLEDKeyboardControl"
-# Optional public support page. Keep this empty until a compliant, public
-# payment page exists. Never publish a personal UPI ID or QR code here.
+# Optional public support page.  Leave empty to use the bundled UPI QR asset
+# instead.  The QR is an image; no UPI ID or phone number is written in the UI,
+# docs or source code.
 SUPPORT_URL = ""
+SUPPORT_QR_NAME = "assets/support-upi-qr.png"
 
 
 def _base_dir() -> Path:
@@ -48,7 +47,18 @@ if _data_override:
     DATA_DIR = Path(_data_override)
 else:
     _data_root = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
-    DATA_DIR = Path(_data_root) / ("LapRGB3Zone" if ZONE_EDITION else "LapRGB")
+    DATA_DIR = Path(_data_root) / "LapRGB"
+    # The experimental 3-zone build used a separate folder.  Bring those
+    # settings across once, without overwriting a real LapRGB folder.
+    _legacy_data = Path(_data_root) / "LapRGB3Zone"
+    if (
+        not (DATA_DIR / "settings.json").exists()
+        and (_legacy_data / "settings.json").exists()
+    ):
+        try:
+            shutil.copytree(_legacy_data, DATA_DIR, dirs_exist_ok=True)
+        except OSError:
+            pass
 LOG_DIR = DATA_DIR / "logs"
 SETTINGS_FILE = DATA_DIR / "settings.json"
 DIAGNOSTICS_FILE = DATA_DIR / "diagnostics.txt"
@@ -269,7 +279,7 @@ EFFECTS: list[dict] = [
 EFFECT_BY_ID = {effect["id"]: effect for effect in EFFECTS}
 
 # Effects that drive the left, middle and right lighting zones independently.
-# These are only shown by the 3-zone edition.  The upstream CLEVO engine
+# These are only shown by the 3-zone lighting layout.  The upstream CLEVO engine
 # supports three zones, not per-key lighting.
 ZONE_EFFECTS: list[dict] = [
     {
@@ -336,6 +346,7 @@ PER_KEY_SUPPORTED = False
 
 AUDIO_STYLES = [
     ("adaptive", "Adaptive (recommended)", "Dominant band chooses red/orange, green/cyan or blue/violet/pink; kicks force red; timbre shifts the shade; rare full-band impacts snap 0→4; strong bass drops step 4→3→2→1→4; a rare high-frequency trigger holds white for as long as the high layer lasts."),
+    ("zones", "3-Zone Bands", "Bass drives the left zone, mids the centre and highs the right zone. Each zone keeps its own colour, so a 3-zone layout shows three colours at once."),
     ("spectrum", "Frequency", "Colour moves smoothly with the music at a steady brightness. Beat pop is optional."),
     ("beat", "Beat Pulse", "Chosen colour jumps to full brightness on strong beats, then settles at level 1. No colour transition."),
     ("both", "Frequency + Beat", "Frequency colours with a beat-driven brightness pulse using all levels 1–4."),
@@ -347,26 +358,8 @@ AUDIO_STYLES = [
 
 SCREEN_MODES = [
     ("dominant", "Prominent colour", "First uses a large bright colour (at least ~0.5% of the frame); if there is none, uses the largest muted object and ignores near-white walls. Tiny logos are ignored. A nearly black black/white scene turns off for full black or uses a low white level for subtitles/highlights."),
+    ("zones", "Three screen zones", "Samples the left, centre and right thirds of the screen separately and sends each colour to the matching keyboard zone or OpenRGB device. Tiny logos are ignored in each third."),
 ]
-
-if ZONE_EDITION:
-    AUDIO_STYLES.insert(
-        1,
-        (
-            "zones",
-            "3-Zone Bands",
-            "Bass drives the left zone, mids the centre and highs the right zone. "
-            "Each zone keeps its own colour, so the keyboard shows three colours at once.",
-        ),
-    )
-    SCREEN_MODES.append(
-        (
-            "zones",
-            "Three screen zones",
-            "Samples the left, centre and right thirds of the screen separately and sends "
-            "each colour to the matching keyboard zone. Tiny logos are ignored in each third.",
-        )
-    )
 
 SINGLE_ZONE_MODELS: dict[int, str] = {
     0xA550: "CLEVO NP50RXX Series",

@@ -19,11 +19,22 @@ import rgbapp.openrgb_sync as bridge  # noqa: E402
 
 
 class FakeDevice:
-    def __init__(self) -> None:
+    def __init__(self, leds: int = 9, color_mode: int = 1, colors_max: int = 1) -> None:
         self.custom_mode = False
+        self.leds = [object() for _ in range(leds)]
+        self.modes = [SimpleNamespace(color_mode=color_mode, colors_max=colors_max)]
+        self.active_mode = 0
+        self.solid = []
+        self.colour_sets = []
 
     def set_custom_mode(self) -> None:
         self.custom_mode = True
+
+    def set_color(self, color, fast=False) -> None:
+        self.solid.append((tuple(color), bool(fast)))
+
+    def set_colors(self, colors, fast=False) -> None:
+        self.colour_sets.append(([tuple(c) for c in colors], bool(fast)))
 
 
 class FakeRGBColor:
@@ -63,6 +74,7 @@ def install_fake_openrgb() -> None:
     package.OpenRGBClient = FakeClient
     utils = types.ModuleType("openrgb.utils")
     utils.RGBColor = FakeRGBColor
+    utils.ModeColors = SimpleNamespace(PER_LED=1, MODE_SPECIFIC=2)
     package.utils = utils
     package.__spec__ = None
     sys.modules["openrgb"] = package
@@ -81,12 +93,47 @@ def test_average() -> None:
         raise AssertionError("zone averaging is wrong")
 
 
+def test_blend() -> None:
+    zones = [(255, 0, 0), (0, 255, 0), (0, 0, 255)]
+    if bridge.blend_zones(zones, 0.0) != (255, 0, 0):
+        raise AssertionError("left zone blend is wrong")
+    if bridge.blend_zones(zones, 0.5) != (0, 255, 0):
+        raise AssertionError("centre zone blend is wrong")
+    if bridge.blend_zones(zones, 1.0) != (0, 0, 255):
+        raise AssertionError("right zone blend is wrong")
+    if bridge.blend_zones([(10, 20, 30)], 0.7) != (10, 20, 30):
+        raise AssertionError("single-zone blend should pass through")
+
+
+def test_zone_split_delivery() -> None:
+    install_fake_openrgb()
+    settings = SimpleNamespace(
+        openrgb_sync=True,
+        openrgb_host="127.0.0.1",
+        openrgb_port=6742,
+        openrgb_zone_mode="auto",
+    )
+    sync = bridge.OpenRGBSync(settings)
+    client = SimpleNamespace(devices=[FakeDevice(leds=9)])
+    zones = [(255, 0, 0), (0, 255, 0), (0, 0, 255)]
+    sync._send_frame((85, 85, 85), tuple(zones), client)
+    sent = client.devices[0].colour_sets[-1][0]
+    if len(sent) != 9 or sent[0] != (255, 0, 0) or sent[4] != (0, 255, 0) or sent[-1] != (0, 0, 255):
+        raise AssertionError(f"zone split delivery is wrong: {sent}")
+
+    settings.openrgb_zone_mode = "average"
+    sync._send_frame((85, 85, 85), tuple(zones), client)
+    if client.devices[0].solid[-1][0] != (85, 85, 85):
+        raise AssertionError("average mode should send one colour")
+
+
 def test_fake_bridge_round_trip() -> None:
     install_fake_openrgb()
     settings = SimpleNamespace(
         openrgb_sync=True,
         openrgb_host="127.0.0.1",
         openrgb_port=6742,
+        openrgb_zone_mode="auto",
     )
     sync = bridge.OpenRGBSync(settings)
     sync.start()
@@ -101,16 +148,16 @@ def test_fake_bridge_round_trip() -> None:
         sync.request_sync((200, 100, 50))
         deadline = time.monotonic() + 3.0
         while time.monotonic() < deadline:
-            if FakeClient.instances[0].sent and FakeClient.instances[0].sent[-1][0] == (
-                200,
-                100,
-                50,
+            if all(
+                device.solid
+                and device.solid[-1][0] == (200, 100, 50)
+                for device in FakeClient.instances[0].devices
             ):
                 break
             time.sleep(0.03)
-        sent = FakeClient.instances[0].sent
-        if sent[-1] != ((200, 100, 50), True):
-            raise AssertionError(f"latest colour was not sent: {sent}")
+        for device in FakeClient.instances[0].devices:
+            if not device.solid or device.solid[-1] != ((200, 100, 50), True):
+                raise AssertionError(f"latest colour was not sent: {device.solid}")
         if not all(device.custom_mode for device in FakeClient.instances[0].devices):
             raise AssertionError("custom mode was not selected on every device")
         status = sync.status()
@@ -127,6 +174,7 @@ def test_disabled_and_unreachable() -> None:
         openrgb_sync=False,
         openrgb_host="127.0.0.1",
         openrgb_port=1,
+        openrgb_zone_mode="auto",
     )
     sync = bridge.OpenRGBSync(settings)
     sync.request_sync((1, 2, 3))
@@ -139,6 +187,8 @@ def test_disabled_and_unreachable() -> None:
 
 def main() -> int:
     test_average()
+    test_blend()
+    test_zone_split_delivery()
     test_fake_bridge_round_trip()
     test_disabled_and_unreachable()
     print("OpenRGB bridge checks passed")

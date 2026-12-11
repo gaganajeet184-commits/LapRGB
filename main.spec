@@ -17,6 +17,7 @@ ROOT = Path(SPECPATH)
 
 datas = [
     (str(ROOT / "assets" / "app.ico"), "assets"),
+    (str(ROOT / "assets" / "support-upi-qr.png"), "assets"),
 ]
 binaries = []
 hiddenimports = [

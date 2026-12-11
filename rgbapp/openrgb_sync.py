@@ -1,10 +1,15 @@
 """Optional OpenRGB SDK bridge.
 
-LapRGB can mirror its current keyboard colour to every device that OpenRGB is
-already controlling.  The user must run OpenRGB and enable its SDK server
+LapRGB can mirror its current lighting to every device that OpenRGB is already
+controlling.  The user must run OpenRGB and enable its SDK server
 (``127.0.0.1:6742`` by default); LapRGB does not install, launch or configure
 OpenRGB.  The bridge runs on its own thread so a slow or stopped server can
 never stall the lighting engine.
+
+In single-zone mode external devices receive one colour.  In 3-zone mode they
+can receive a left-to-right blend of the three zone colours across their LEDs;
+OpenRGB exposes each device's LED/mode-colour count, so this works for keyboards,
+strips, fans and mice without assuming a particular model.
 
 Protocol/library: https://github.com/jath03/openrgb-python (MIT).
 """
@@ -37,18 +42,63 @@ def package_available() -> bool:
         return False
 
 
+def _clamp_channel(value: object) -> int:
+    try:
+        return max(0, min(255, int(value)))  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return 0
+
+
 def average_colour(color: Color, zones: list[Color] | None = None) -> Color:
-    """OpenRGB devices get one averaged colour; per-device LED mapping is not
-    guaranteed to match the laptop's three zones.  An average avoids showing
-    only the left zone's colour on the whole desk."""
+    """Return a single colour for devices that cannot show a gradient."""
     if not zones:
-        return tuple(max(0, min(255, int(c))) for c in color[:3])  # type: ignore[return-value]
+        return (
+            _clamp_channel(color[0]),
+            _clamp_channel(color[1]),
+            _clamp_channel(color[2]),
+        )
     count = max(1, len(zones))
     return (
-        sum(int(z[0]) for z in zones) // count,
-        sum(int(z[1]) for z in zones) // count,
-        sum(int(z[2]) for z in zones) // count,
+        sum(_clamp_channel(z[0]) for z in zones) // count,
+        sum(_clamp_channel(z[1]) for z in zones) // count,
+        sum(_clamp_channel(z[2]) for z in zones) // count,
     )
+
+
+def blend_zones(zones: list[Color] | tuple[Color, ...], position: float) -> Color:
+    """Blend left/centre/right colours at ``position`` in the range 0..1."""
+    if not zones:
+        return (0, 0, 0)
+    points = [
+        (
+            _clamp_channel(z[0]),
+            _clamp_channel(z[1]),
+            _clamp_channel(z[2]),
+        )
+        for z in zones
+    ]
+    if len(points) == 1:
+        return points[0]
+    position = max(0.0, min(1.0, float(position)))
+    scaled = position * (len(points) - 1)
+    index = min(int(scaled), len(points) - 2)
+    fraction = scaled - index
+    left, right = points[index], points[index + 1]
+    return (
+        round(left[0] + (right[0] - left[0]) * fraction),
+        round(left[1] + (right[1] - left[1]) * fraction),
+        round(left[2] + (right[2] - left[2]) * fraction),
+    )
+
+
+def zone_sequence(
+    zones: list[Color] | tuple[Color, ...], count: int
+) -> list[Color]:
+    """Return ``count`` colours spread from the left zone to the right zone."""
+    count = max(1, int(count))
+    if count == 1:
+        return [average_colour((0, 0, 0), list(zones))]
+    return [blend_zones(zones, i / (count - 1)) for i in range(count)]
 
 
 def test_connection(host: str, port: int) -> tuple[bool, str]:
@@ -99,10 +149,10 @@ class OpenRGBSync:
         self._stop = threading.Event()
         self._wake = threading.Event()
         self._lock = threading.Lock()
-        self._pending: Color | None = None
+        self._pending: tuple[Color, tuple[Color, ...] | None] | None = None
         self._thread: threading.Thread | None = None
         self._client = None
-        self._last_sent: Color | None = None
+        self._last_sent: tuple[Color, tuple[Color, ...] | None] | None = None
         self._force_reconnect = False
         self._state = "disabled"
         self._detail = "OpenRGB sync is off."
@@ -138,14 +188,27 @@ class OpenRGBSync:
     def request_sync(
         self, color: Color, zones: list[Color] | None = None
     ) -> None:
-        """Queue the latest colour.  Safe to call from the effect thread."""
+        """Queue the latest colour and optional three-zone palette."""
         if not self.enabled:
             return
         rgb = average_colour(color, zones)
+        zone_tuple = (
+            tuple(
+                (
+                    _clamp_channel(z[0]),
+                    _clamp_channel(z[1]),
+                    _clamp_channel(z[2]),
+                )
+                for z in zones
+            )
+            if zones
+            else None
+        )
+        frame = (rgb, zone_tuple)
         with self._lock:
-            if rgb == self._pending and self.enabled:
+            if frame == self._pending and self.enabled:
                 return
-            self._pending = rgb
+            self._pending = frame
         self._wake.set()
 
     def reconnect(self) -> None:
@@ -163,6 +226,7 @@ class OpenRGBSync:
                 "devices": self._devices,
                 "host": getattr(self.settings, "openrgb_host", "127.0.0.1"),
                 "port": getattr(self.settings, "openrgb_port", 6742),
+                "zone_mode": getattr(self.settings, "openrgb_zone_mode", "auto"),
                 "last_error": self._last_error,
             }
 
@@ -237,6 +301,69 @@ class OpenRGBSync:
             log.warning("OpenRGB connection failed: %s", exc)
             return False
 
+    def _split_enabled(self, zones: tuple[Color, ...] | None) -> bool:
+        if not zones:
+            return False
+        mode = str(
+            getattr(self.settings, "openrgb_zone_mode", "auto") or "auto"
+        ).strip().lower()
+        return mode != "average"
+
+    def _send_frame(
+        self,
+        rgb: Color,
+        zones: tuple[Color, ...] | None,
+        client,
+    ) -> None:
+        """Send one colour, or a left-to-right blend, to every OpenRGB device."""
+        from openrgb.utils import ModeColors, RGBColor
+
+        split = self._split_enabled(zones)
+        devices = list(getattr(client, "devices", []) or [])
+        if not devices:
+            client.set_color(RGBColor(*rgb), fast=True)
+            return
+        failures: list[Exception] = []
+        successes = 0
+        for device in devices:
+            try:
+                sent = False
+                if split and zones:
+                    count = 0
+                    try:
+                        mode = device.modes[device.active_mode]
+                        if mode.color_mode == ModeColors.PER_LED:
+                            count = len(getattr(device, "leds", []) or [])
+                        elif mode.color_mode == ModeColors.MODE_SPECIFIC:
+                            count = int(getattr(mode, "colors_max", 0) or 0)
+                    except Exception:
+                        count = 0
+                    if count > 1:
+                        colours = zone_sequence(zones, count)
+                        device.set_colors(
+                            [RGBColor(*colour) for colour in colours],
+                            fast=True,
+                        )
+                        sent = True
+                    elif count == 1:
+                        single = average_colour(rgb, list(zones))
+                        device.set_color(RGBColor(*single), fast=True)
+                        sent = True
+                if not sent:
+                    device.set_color(RGBColor(*rgb), fast=True)
+                successes += 1
+            except Exception as exc:
+                failures.append(exc)
+                # A device may reject per-LED colours but still accept a solid
+                # colour.  Do not let one unusual device stop the whole bridge.
+                try:
+                    device.set_color(RGBColor(*rgb), fast=True)
+                    successes += 1
+                except Exception:
+                    log.debug("OpenRGB device rejected solid colour", exc_info=True)
+        if failures and successes == 0:
+            raise failures[-1]
+
     def _worker(self) -> None:
         log.info("OpenRGB bridge thread started (id=%s)", threading.get_ident())
         retry_at = 0.0
@@ -254,8 +381,8 @@ class OpenRGBSync:
                 self._close_client()
                 retry_at = 0.0
             with self._lock:
-                rgb = self._pending
-            if rgb is None:
+                frame = self._pending
+            if frame is None:
                 continue
             if self._client is None:
                 if time.monotonic() < retry_at:
@@ -265,13 +392,12 @@ class OpenRGBSync:
                     continue
             if self._client is None:
                 continue
-            if rgb == self._last_sent:
+            if frame == self._last_sent:
                 continue
+            rgb, zones = frame
             try:
-                from openrgb.utils import RGBColor
-
-                self._client.set_color(RGBColor(*rgb), fast=True)
-                self._last_sent = rgb
+                self._send_frame(rgb, zones, self._client)
+                self._last_sent = frame
                 count = len(getattr(self._client, "devices", []) or [])
                 self._set_status(
                     "connected",

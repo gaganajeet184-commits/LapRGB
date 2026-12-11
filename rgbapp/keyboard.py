@@ -27,7 +27,6 @@ from .constants import (
     ENGINE_VERSION,
     SINGLE_ZONE_MODELS,
     TRIPLE_ZONE_MODELS,
-    ZONE_EDITION,
     resource_path,
 )
 from .log import get_logger
@@ -68,6 +67,31 @@ class KeyboardInfo:
     @property
     def model_id_hex(self) -> str:
         return f"0x{self.model_id:08X}" if self.model_id else "unknown"
+
+
+def resolve_zone_count(
+    requested: str,
+    keyboard_type: str,
+    wmi_available: bool,
+) -> int:
+    """Resolve the lighting layout from the user's choice and the hardware.
+
+    ``requested`` is ``auto``, ``single`` or ``triple``.  Auto trusts a
+    recognised single/3-zone model first, then uses a live WMI interface for
+    otherwise-unknown CLEVO hardware.  A user override always wins, even when
+    the physical keyboard only has one zone; the controller then averages the
+    three requested colours for the laptop panel.
+    """
+    requested = (requested or "auto").strip().lower()
+    if requested == "triple":
+        return 3
+    if requested == "single":
+        return 1
+    if keyboard_type == "triple":
+        return 3
+    if keyboard_type == "single":
+        return 1
+    return 3 if wmi_available else 1
 
 
 def _run_powershell(script: str, timeout: float = 8.0) -> str:
@@ -525,17 +549,28 @@ class CLIKeyboard:
 class KeyboardController:
     """High-level facade used by the effects engine and the UI."""
 
-    def __init__(self, settings: Settings, force_mode: str | None = None) -> None:
+    def __init__(
+        self,
+        settings: Settings,
+        force_mode: str | None = None,
+        layout_override: str | None = None,
+    ) -> None:
         self.settings = settings
         self.info = detect_keyboard_info(settings)
         self.direct = DCHUKeyboard()
-        # The 3-zone build also probes WMI when model detection is unknown;
-        # some supported CLEVO models share subsystem IDs with other machines.
+        requested = (layout_override or settings.keyboard_layout or "auto").strip().lower()
+        if requested not in {"auto", "single", "triple"}:
+            requested = "auto"
+        self.requested_layout = requested
+        # Probe WMI for recognised 3-zone hardware, an explicit 3-zone layout,
+        # unknown models, or a manual engine override.  Some supported CLEVO
+        # models share subsystem IDs with other machines, so auto mode needs
+        # the live WMI check when the model table does not identify the panel.
         self.wmi = (
             WMIKeyboard()
             if (
-                self.info.keyboard_type == "triple"
-                or (ZONE_EDITION and self.info.keyboard_type != "single")
+                self.info.keyboard_type != "single"
+                or requested == "triple"
                 or force_mode == "wmi"
             )
             else None
@@ -545,9 +580,12 @@ class KeyboardController:
         self._last_rgb: tuple[int, int, int] | None = None
         self._last_error = ""
         self._mode = self._choose_mode(force_mode or settings.color_engine)
+        self.active_zones = self.resolve_zone_count(requested)
         log.info(
-            "Keyboard controller mode=%s direct=%s wmi=%s cli=%s",
+            "Keyboard controller mode=%s layout=%s active_zones=%s direct=%s wmi=%s cli=%s",
             self._mode,
+            requested,
+            self.active_zones,
             self.direct.available,
             bool(self.wmi and self.wmi.available),
             self.cli.available,
@@ -572,8 +610,7 @@ class KeyboardController:
         if self.info.channel == "wmi" and self.wmi is not None and self.wmi.available:
             return "wmi"
         if (
-            ZONE_EDITION
-            and self.info.keyboard_type != "single"
+            self.requested_layout == "triple"
             and self.wmi is not None
             and self.wmi.available
         ):
@@ -606,6 +643,21 @@ class KeyboardController:
             and self.wmi is not None
             and self.wmi.available
         )
+
+    def resolve_zone_count(self, requested: str | None = None) -> int:
+        """Resolve the active lighting layout for the current hardware."""
+        return resolve_zone_count(
+            requested or self.requested_layout,
+            self.info.keyboard_type,
+            bool(self.wmi is not None and self.wmi.available),
+        )
+
+    def set_active_zones(self, count: int) -> None:
+        self.active_zones = 3 if int(count) == 3 else 1
+
+    @property
+    def layout_label(self) -> str:
+        return "3-zone" if self.active_zones == 3 else "single-zone"
 
     @property
     def last_error(self) -> str:
@@ -747,6 +799,9 @@ class KeyboardController:
             "model_name": self.info.model_name,
             "keyboard_type": self.info.keyboard_type,
             "type_label": self.info.type_label,
+            "requested_layout": self.requested_layout,
+            "active_zones": self.active_zones,
+            "layout_label": self.layout_label,
             "channel": self.info.channel,
             "laptop": self.info.laptop,
             "last_error": self._last_error,

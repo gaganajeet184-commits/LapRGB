@@ -595,7 +595,7 @@ class EffectEngine:
         log.info("Solid colour: %s", self.settings.solid_color)
 
     def start_zones(self, colours: ZoneColors | None = None) -> None:
-        """Start a steady three-zone scene (3-zone edition only)."""
+        """Start a steady three-zone scene in the active 3-zone layout."""
         if colours is not None:
             self.settings.set_zones(colours)
         with self._lock:
@@ -779,12 +779,7 @@ class EffectEngine:
                 fn = EFFECT_FUNCS.get(effect_id, fx_breathe)
                 color = fn(t, ctx)
         elif mode == "audio":
-            if (
-                ZONE_EDITION
-                and self.settings.audio_style == "zones"
-                and self.controller is not None
-                and bool(getattr(self.controller, "supports_zones", False))
-            ):
+            if ZONE_EDITION and self.settings.audio_style == "zones":
                 color, zones = self._render_audio_zones(t, ctx, audio_state)
             else:
                 color = self._render_audio(t, ctx, audio_state)
@@ -1374,12 +1369,7 @@ class EffectEngine:
             return ctx.base, None
         color = tuple(getattr(s, "color", (0, 0, 0)))
         zones = getattr(s, "zones", None)
-        if (
-            self.settings.screen_mode == "zones"
-            and self.controller is not None
-            and bool(getattr(self.controller, "supports_zones", False))
-            and zones
-        ):
+        if self.settings.screen_mode == "zones" and zones:
             return color, [tuple(z) for z in zones]  # type: ignore[return-value]
         # Screen sync follows the screen colour only; no white beat overlay.
         return color, None  # type: ignore[return-value]

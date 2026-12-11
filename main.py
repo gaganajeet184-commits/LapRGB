@@ -26,6 +26,7 @@ PROJECT_DIR = Path(__file__).resolve().parent
 if str(PROJECT_DIR) not in sys.path:
     sys.path.insert(0, str(PROJECT_DIR))
 
+import rgbapp.constants as constants
 from rgbapp.admin import is_admin, relaunch_as_admin
 from rgbapp.audio import AudioEngine
 from rgbapp.constants import (
@@ -39,13 +40,11 @@ from rgbapp.constants import (
     SINGLE_INSTANCE_NAME,
     TEXT,
 )
-from rgbapp.effects import EffectEngine
 from rgbapp.hooks import Hooks
 from rgbapp.keyboard import KeyboardController
 from rgbapp.log import get_logger, install_excepthooks, setup_logging
 from rgbapp.screen import ScreenEngine
 from rgbapp.settings import SettingsStore
-from rgbapp.ui import RGBApp
 
 log = get_logger("main")
 
@@ -155,6 +154,12 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         default=None,
         help="override the keyboard engine for this run",
     )
+    parser.add_argument(
+        "--layout",
+        choices=["auto", "single", "triple"],
+        default=None,
+        help="override the lighting layout for this run",
+    )
     args, unknown = parser.parse_known_args(argv)
     if unknown:
         log.warning("Ignoring unknown arguments: %s", unknown)
@@ -208,7 +213,44 @@ def main(argv: list[str] | None = None) -> int:
         splash = None if args.minimized else _make_splash(root)
         try:
             store = SettingsStore()
-            keyboard = KeyboardController(store.settings, force_mode=args.engine)
+            keyboard = KeyboardController(
+                store.settings,
+                force_mode=args.engine,
+                layout_override=args.layout,
+            )
+            active_zones = keyboard.resolve_zone_count(args.layout)
+            constants.ZONE_EDITION = active_zones == 3
+            keyboard.set_active_zones(active_zones)
+            log.info(
+                "Lighting layout: %s (detected %s, requested %s)",
+                keyboard.layout_label,
+                keyboard.info.type_label,
+                keyboard.requested_layout,
+            )
+            # A saved single-zone layout should not restore 3-zone-only modes
+            # that the single-zone UI cannot show.
+            if not constants.ZONE_EDITION:
+                changed = False
+                if store.settings.last_mode == "zones":
+                    store.settings.last_mode = "solid"
+                    changed = True
+                if store.settings.audio_style == "zones":
+                    store.settings.audio_style = "adaptive"
+                    changed = True
+                if store.settings.screen_mode == "zones":
+                    store.settings.screen_mode = "dominant"
+                    changed = True
+                if store.settings.last_effect in constants.ZONE_EFFECT_BY_ID:
+                    store.settings.last_effect = "breathe"
+                    changed = True
+                if changed:
+                    store.save()
+
+            # Import these only after the runtime layout is known: both modules
+            # read constants.ZONE_EDITION while building their catalogues.
+            from rgbapp.effects import EffectEngine
+            from rgbapp.ui import RGBApp
+
             audio = AudioEngine()
             screen = ScreenEngine()
             hooks = Hooks()
