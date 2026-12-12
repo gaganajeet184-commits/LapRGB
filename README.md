@@ -1,11 +1,15 @@
 # LapRGB
 
-**🌈 The all-in-one RGB control and syncing app for CLEVO / Tongfang laptops.**
+**🌈 One app. Every RGB you own.**
 
-LapRGB turns your laptop keyboard into part of your whole RGB setup. Build
-patterns and waves, react to your screen or your music, and mirror the lighting
-to the RGB devices you already manage in OpenRGB — all from one lightweight
-tray app.
+LapRGB brings the keyboard, screen, music, and the RGB devices you already
+manage in OpenRGB into one lightweight tray app. Build patterns and waves, react
+to your screen or your music, and keep the lighting matched without juggling
+utilities.
+
+<p align="center">
+  <img src="assets/screenshot.png" alt="LapRGB main window with the Effects page open" width="860">
+</p>
 
 **✨ One app, every layout:** the same `LapRGB.exe` auto-detects single-zone and
 3-zone keyboards. You can switch the lighting layout yourself in **Settings →
