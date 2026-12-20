@@ -23,6 +23,7 @@ binaries = []
 hiddenimports = [
     "pystray._win32",
     "PIL._tkinter_finder",
+    "hid",
     "mss.windows",
     "win32com.client",
     "pythoncom",
@@ -38,6 +39,8 @@ for package in (
     "mss",
     "pystray",
     "openrgb",
+    "bleak",
+    "winrt",
 ):
     pkg_datas, pkg_binaries, pkg_hidden = collect_all(package)
     datas += pkg_datas

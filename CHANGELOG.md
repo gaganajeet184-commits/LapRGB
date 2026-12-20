@@ -1,5 +1,63 @@
 # 📝 Changelog
 
+## Unreleased
+
+### ✨ Added
+
+- **Devices page** for the laptop keyboard and every reachable RGB/peripheral
+  type: auto-detected Windows PnP/HID LampArray devices, direct controllers,
+  OpenRGB hardware and the optional Bluetooth strip in one card grid. Includes
+  large drawn icons, right-click actions, per-device Adjust dialogs, an
+  Add RGB device catalog, 20-second background detection and per-device
+  OpenRGB pause / controller brightness controls.
+
+- Optional **Bluetooth LED strip** bridge for compatible whole-strip BLE
+  controllers. Includes scan, protocol auto-detection, test colour, and
+  effect/screen/audio mirroring.
+- Effect glyphs in the picker and tray menu (for example 🔥 Fire and 🚨 Police).
+- **Direct DualShock 4 lightbar sync** over USB and Bluetooth. It is detected
+  automatically, needs no OpenRGB server, has Test red / Rescan controls, and
+  averages 3-zone frames for the single lightbar.
+- **Custom tray effect shortcuts.** Right-click the tray icon → Effects →
+  Choose tray effects. Colour Wave is included by default, and every effect can
+  be selected or removed without changing the full Effects page.
+- A main-window screenshot and ☕ coffee wording in the public README.
+- "One app. Every RGB you own." marketing copy and controller documentation.
+
+### 🔄 Changed
+
+- Device discovery now merges Windows PnP, HID LampArray, direct controller,
+  OpenRGB and BLE sources, classifies them by type, and hides the Windows DS4
+  duplicate when a direct controller card is present.
+
+- OpenRGB now makes one connection attempt and then pauses. It no longer retries
+  forever when OpenRGB is missing or its SDK server is stopped. Press
+  **Save & test** to try again.
+- Turning OpenRGB sync on with no reachable server now shows a clear warning and
+  turns the option back off.
+- Changing the OpenRGB colour layout no longer puts an "updated" status message
+  in the header; it is just a saved preference.
+
+### 🐛 Fixed
+
+- Screen Sync no longer snaps stormy grey-blue, foggy grey, or warm brown
+  scenes into dark olive green; low-saturation shades keep their sampled tone
+  and Olive matching is restricted to genuine yellow-green hues.
+- The tray Effects menu now includes Colour Wave instead of a fixed list that
+  stopped at eight effects.
+- The app logo letter follows the app identity instead of always showing `L`.
+
+### 🧪 Verification pending
+
+- The BLE strip adapters are included as a preview until the retail controller
+  is physically inspected. The Gesto listing may also describe a Wi-Fi/Smart Life
+  variant; only BLE controllers are supported by this bridge.
+
+- Generic Windows PnP classification is covered by synthetic rows; no physical
+  external keyboard, mousepad, headset, AIO, motherboard, RAM or GPU with RGB
+  was available for full end-to-end validation. OpenRGB remains the control
+  path for those devices.
+
 ## 2.2.0 - 11 December 2026
 
 ### ✨ Added

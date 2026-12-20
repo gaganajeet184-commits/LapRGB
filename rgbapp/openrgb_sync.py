@@ -19,10 +19,9 @@ from __future__ import annotations
 import importlib.util
 import socket
 import threading
-import time
 from functools import lru_cache
-from typing import Callable
 
+from .constants import APP_NAME
 from .log import get_logger
 
 log = get_logger("openrgb")
@@ -101,6 +100,96 @@ def zone_sequence(
     return [blend_zones(zones, i / (count - 1)) for i in range(count)]
 
 
+def _safe_text(value: object) -> str:
+    if value is None:
+        return ""
+    try:
+        return str(value).strip()
+    except Exception:
+        return ""
+
+
+def device_identifier(device: object, index: int = 0) -> str:
+    """Return a stable per-device key for the Devices page.
+
+    OpenRGB device names are unique in most setups, but two identical fans or
+    strips can share one.  A serial number or location is used when the SDK
+    exposes it so pausing one does not silently pause its twin; otherwise the
+    device index disambiguates identical unnamed twins.
+    """
+    name = _safe_text(getattr(device, "name", "")) or f"Device {index + 1}"
+    serial = _safe_text(getattr(device, "serial", ""))
+    location = _safe_text(getattr(device, "location", ""))
+    suffix = serial or location or f"idx-{index}"
+    return f"{name}::{suffix}"
+
+
+_DEVICE_TYPE_LABELS = {
+    "MOTHERBOARD": "Motherboard",
+    "DRAM": "Memory / RAM",
+    "GPU": "Graphics card",
+    "COOLER": "Cooler / AIO",
+    "LEDSTRIP": "LED strip",
+    "KEYBOARD": "Keyboard",
+    "MOUSE": "Mouse",
+    "MOUSEMAT": "Mouse pad",
+    "HEADSET": "Headset",
+    "HEADSET_STAND": "Headset stand",
+    "GAMEPAD": "Controller",
+    "LIGHT": "Light",
+    "SPEAKER": "Speaker",
+    "VIRTUAL": "Virtual device",
+    "STORAGE": "Storage",
+    "CASE": "Case lighting",
+    "MICROPHONE": "Microphone",
+    "ACCESSORY": "Accessory",
+    "KEYPAD": "Keypad",
+    "UNKNOWN": "RGB device",
+}
+
+
+def device_type_label(device: object) -> str:
+    """Turn the OpenRGB DeviceType enum into a short human label."""
+    raw = getattr(device, "type", None)
+    if raw is None:
+        return "RGB device"
+    name = _safe_text(getattr(raw, "name", ""))
+    if not name and isinstance(raw, str):
+        name = raw
+    if not name:
+        name = str(raw)
+    name = name.replace("DeviceType.", "").strip(" ._").upper()
+    if not name:
+        return "RGB device"
+    if name in _DEVICE_TYPE_LABELS:
+        return _DEVICE_TYPE_LABELS[name]
+    return name.replace("_", " ").title()
+
+
+def describe_devices(client: object, disabled: set[str]) -> list[dict]:
+    """Return JSON-friendly device details for the Devices page."""
+    devices: list[dict] = []
+    for index, device in enumerate(getattr(client, "devices", []) or []):
+        try:
+            identifier = device_identifier(device, index)
+            name = _safe_text(getattr(device, "name", "")) or f"Device {index + 1}"
+            leds = len(getattr(device, "leds", []) or [])
+            zones = len(getattr(device, "zones", []) or [])
+            devices.append(
+                {
+                    "identifier": identifier,
+                    "name": name,
+                    "type": device_type_label(device),
+                    "leds": leds,
+                    "zones": zones,
+                    "enabled": identifier not in disabled,
+                }
+            )
+        except Exception:
+            log.debug("Could not describe OpenRGB device", exc_info=True)
+    return devices
+
+
 def test_connection(host: str, port: int) -> tuple[bool, str]:
     """Open a short-lived SDK connection and report the device count."""
     host = (host or "127.0.0.1").strip() or "127.0.0.1"
@@ -126,7 +215,7 @@ def test_connection(host: str, port: int) -> tuple[bool, str]:
         client = OpenRGBClient(
             address=host,
             port=port,
-            name="LapRGB connection test",
+            name=f"{APP_NAME} connection test",
         )
         client.connect()
         count = len(getattr(client, "devices", []) or [])
@@ -154,9 +243,13 @@ class OpenRGBSync:
         self._client = None
         self._last_sent: tuple[Color, tuple[Color, ...] | None] | None = None
         self._force_reconnect = False
+        # A failed connect is not retried in a loop.  The user can press
+        # Save & test (or toggle sync off/on) to make one fresh attempt.
+        self._connect_paused = False
         self._state = "disabled"
         self._detail = "OpenRGB sync is off."
         self._devices = 0
+        self._device_info: list[dict] = []
         self._last_error = ""
 
     # ------------------------------------------------------------------
@@ -212,18 +305,37 @@ class OpenRGBSync:
         self._wake.set()
 
     def reconnect(self) -> None:
-        """Ask the worker to drop the current server and connect again."""
+        """Ask the worker to drop the current server and try one fresh connection."""
+        self._connect_paused = False
         self._force_reconnect = True
+        self._wake.set()
+
+    def refresh(self) -> None:
+        """Re-send the current frame after a per-device setting changes."""
+        with self._lock:
+            self._last_sent = None
         self._wake.set()
 
     def status(self) -> dict:
         with self._lock:
+            disabled = {
+                str(item)
+                for item in (
+                    getattr(self.settings, "openrgb_disabled_devices", []) or []
+                )
+            }
+            device_list = []
+            for device in self._device_info:
+                item = dict(device)
+                item["enabled"] = item.get("identifier", "") not in disabled
+                device_list.append(item)
             return {
                 "enabled": self.enabled,
                 "available": package_available(),
                 "state": self._state,
                 "detail": self._detail,
                 "devices": self._devices,
+                "device_list": device_list,
                 "host": getattr(self.settings, "openrgb_host", "127.0.0.1"),
                 "port": getattr(self.settings, "openrgb_port", 6742),
                 "zone_mode": getattr(self.settings, "openrgb_zone_mode", "auto"),
@@ -243,6 +355,8 @@ class OpenRGBSync:
         client = self._client
         self._client = None
         self._last_sent = None
+        with self._lock:
+            self._device_info = []
         if client is not None:
             try:
                 client.disconnect()
@@ -269,7 +383,7 @@ class OpenRGBSync:
             client = OpenRGBClient(
                 address=host,
                 port=port,
-                name="LapRGB",
+                name=APP_NAME,
             )
             client.connect()
             # Ask each device for its most granular mode.  Some devices do not
@@ -281,6 +395,12 @@ class OpenRGBSync:
                 except Exception:
                     log.debug("OpenRGB device kept its existing mode", exc_info=True)
             self._client = client
+            disabled = {
+                str(item)
+                for item in (getattr(self.settings, "openrgb_disabled_devices", []) or [])
+            }
+            with self._lock:
+                self._device_info = describe_devices(client, disabled)
             count = len(getattr(client, "devices", []) or [])
             self._set_status(
                 "connected",
@@ -294,8 +414,9 @@ class OpenRGBSync:
             self._last_error = str(exc)
             self._set_status(
                 "error",
-                f"OpenRGB is not reachable at {host}:{port}. Start OpenRGB and "
-                f"enable its SDK server. ({exc})",
+                f"OpenRGB is not reachable at {host}:{port}. Start OpenRGB, "
+                f"enable its SDK server, then press Save & test. Automatic "
+                f"retry is off. ({exc})",
             )
             self._close_client()
             log.warning("OpenRGB connection failed: %s", exc)
@@ -323,9 +444,17 @@ class OpenRGBSync:
         if not devices:
             client.set_color(RGBColor(*rgb), fast=True)
             return
+        disabled = {
+            str(item)
+            for item in (
+                getattr(self.settings, "openrgb_disabled_devices", []) or []
+            )
+        }
         failures: list[Exception] = []
         successes = 0
-        for device in devices:
+        for index, device in enumerate(devices):
+            if device_identifier(device, index) in disabled:
+                continue
             try:
                 sent = False
                 if split and zones:
@@ -366,7 +495,6 @@ class OpenRGBSync:
 
     def _worker(self) -> None:
         log.info("OpenRGB bridge thread started (id=%s)", threading.get_ident())
-        retry_at = 0.0
         while not self._stop.is_set():
             self._wake.wait(0.75)
             self._wake.clear()
@@ -374,21 +502,22 @@ class OpenRGBSync:
                 break
             if not self.enabled:
                 self._close_client()
+                self._connect_paused = False
                 self._set_status("disabled", "OpenRGB sync is off.")
                 continue
             if self._force_reconnect:
                 self._force_reconnect = False
+                self._connect_paused = False
                 self._close_client()
-                retry_at = 0.0
             with self._lock:
                 frame = self._pending
             if frame is None:
                 continue
             if self._client is None:
-                if time.monotonic() < retry_at:
+                if self._connect_paused:
                     continue
                 if not self._connect():
-                    retry_at = time.monotonic() + 4.0
+                    self._connect_paused = True
                     continue
             if self._client is None:
                 continue
@@ -408,11 +537,12 @@ class OpenRGBSync:
                 self._last_error = str(exc)
                 log.warning("OpenRGB set_color failed: %s", exc)
                 self._close_client()
+                self._connect_paused = True
                 self._set_status(
                     "error",
-                    f"OpenRGB stopped responding. It will reconnect automatically. ({exc})",
+                    f"OpenRGB stopped responding. Automatic retry is off; "
+                    f"press Save & test to reconnect. ({exc})",
                 )
-                retry_at = time.monotonic() + 4.0
             # Limit the bridge to about 15 updates/s.  The queue always keeps
             # only the newest frame, so a faster effect never builds a backlog.
             self._stop.wait(0.065)

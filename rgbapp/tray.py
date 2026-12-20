@@ -8,14 +8,33 @@ from typing import Callable
 
 from PIL import Image, ImageDraw
 
-from .constants import APP_NAME, SUPPORT_QR_NAME, SUPPORT_URL, TRAY_ICON_ID, ZONE_EDITION, resource_path
+from .constants import (
+    APP_NAME,
+    DEFAULT_TRAY_EFFECTS,
+    EFFECT_BY_ID,
+    EFFECT_ICONS,
+    SUPPORT_ENABLED,
+    SUPPORT_QR_NAME,
+    SUPPORT_URL,
+    TRAY_ICON_ID,
+    ZONE_EDITION,
+    ZONE_EFFECT_BY_ID,
+    resource_path,
+)
 from .log import get_logger
 
 log = get_logger("tray")
 
 
 def _support_available() -> bool:
-    return bool(SUPPORT_URL) or resource_path(SUPPORT_QR_NAME).exists()
+    return bool(SUPPORT_ENABLED) and (
+        bool(SUPPORT_URL) or resource_path(SUPPORT_QR_NAME).exists()
+    )
+
+
+def _effect_label(effect_id: str, label: str) -> str:
+    icon = EFFECT_ICONS.get(effect_id, "")
+    return f"{icon}  {label}" if icon else label
 
 try:
     import pystray
@@ -56,8 +75,13 @@ def make_icon(color: tuple[int, int, int] = (0, 120, 255), size: int = 64) -> Im
 
 
 class TrayIcon:
-    def __init__(self, dispatch: Callable[[str, object], None]) -> None:
+    def __init__(
+        self,
+        dispatch: Callable[[str, object], None],
+        effect_ids: Callable[[], list[str]] | None = None,
+    ) -> None:
         self._dispatch = dispatch
+        self._effect_ids = effect_ids or (lambda: list(DEFAULT_TRAY_EFFECTS))
         self._icon = None
         self._thread: threading.Thread | None = None
         self._last_icon_update = 0.0
@@ -141,6 +165,16 @@ class TrayIcon:
             except Exception:
                 pass
 
+    def refresh_menu(self) -> None:
+        """Rebuild the menu after the user changes tray effect choices."""
+        if not self._icon:
+            return
+        try:
+            self._icon.menu = self._build_menu()
+            self._icon.update_menu()
+        except Exception:
+            log.debug("Could not refresh tray menu", exc_info=True)
+
     # ------------------------------------------------------------------
     def _build_menu(self):
         def item(label, action, payload=None, default=False):
@@ -155,24 +189,33 @@ class TrayIcon:
         def solid(label, rgb):
             return item(label, "solid", rgb)
 
-        effect_items = [
-            item("Breathe", "effect", "breathe"),
-            item("Colour Transform", "effect", "colourtransform"),
-            item("Heartbeat", "effect", "heartbeat"),
-            item("Fire", "effect", "fire"),
-            item("Ocean", "effect", "ocean"),
-            item("Aurora", "effect", "aurora"),
-            item("Police", "effect", "police"),
-            item("Party", "effect", "party"),
+        try:
+            chosen = list(self._effect_ids())
+        except Exception:
+            log.debug("Could not read tray effect choices", exc_info=True)
+            chosen = list(DEFAULT_TRAY_EFFECTS)
+        effect_items = []
+        for effect_id in chosen:
+            effect = EFFECT_BY_ID.get(effect_id) or ZONE_EFFECT_BY_ID.get(effect_id)
+            if not effect:
+                continue
+            if effect_id.startswith("zone_") and not ZONE_EDITION:
+                continue
+            effect_items.append(
+                item(_effect_label(effect_id, str(effect.get("label", effect_id))), "effect", effect_id)
+            )
+        if not effect_items:
+            effect_items.append(
+                MenuItem(
+                    "No effects selected",
+                    lambda _icon, _item: None,
+                    enabled=False,
+                )
+            )
+        effect_items += [
+            Menu.SEPARATOR,
+            item("Choose tray effects…", "tray_effects"),
         ]
-        if ZONE_EDITION:
-            effect_items += [
-                Menu.SEPARATOR,
-                item("3-Zone Rainbow", "effect", "zone_rainbow"),
-                item("3-Zone Wave", "effect", "zone_wave"),
-                item("3-Zone Aurora", "effect", "zone_aurora"),
-                item("3-Zone Ocean", "effect", "zone_ocean"),
-            ]
         effects = Menu(*effect_items)
         colours = Menu(
             solid("Red", (255, 0, 0)),
@@ -197,7 +240,7 @@ class TrayIcon:
             Menu.SEPARATOR,
         ]
         if _support_available():
-            tail_items.append(item("Support LapRGB", "support"))
+            tail_items.append(item(f"☕ Support {APP_NAME}", "support"))
         tail_items.append(item("Exit", "exit"))
         return Menu(
             item(f"Open {APP_NAME}", "show", None, default=True),

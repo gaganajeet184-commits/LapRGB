@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import csv
 import sys
 from pathlib import Path
@@ -20,7 +21,7 @@ def main() -> int:
     print(" time   rgb              hue  luma  level  bass  mid  high  white black")
     for want in wanted:
         row = min(rows, key=lambda item: abs(float(item["t"]) - want))
-        colour = eval(row["colour"])
+        colour = ast.literal_eval(row["colour"])
         print(
             f"{float(row['t']):6.2f}s {str(colour):16s} "
             f"{float(row['hue']):5.1f} {float(row['luma']):5.2f} "

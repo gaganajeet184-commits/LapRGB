@@ -1,14 +1,17 @@
-"""Tkinter user interface for LapRGB."""
+"""Tkinter user interface for the RGB app."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import queue
 import re
+import subprocess
 import sys
 import threading
 import time
+import urllib.parse
 import urllib.request
 import webbrowser
 from pathlib import Path
@@ -19,6 +22,16 @@ from tkinter import colorchooser, messagebox, ttk
 
 from .admin import is_admin, relaunch_as_admin
 from .audio import AudioEngine
+from .ble_strip import (
+    BleDeviceInfo,
+    BleStripSync,
+    ELK as BLE_ELK,
+    TRIONES as BLE_TRIONES,
+    bleak_available as ble_available,
+    protocol_label as ble_protocol_label,
+    scan_ble,
+    send_test_color as ble_send_test_color,
+)
 from .constants import (
     ACCENT,
     ACCENT_HOVER,
@@ -33,6 +46,7 @@ from .constants import (
     CARD_HOVER,
     DANGER,
     DATA_DIR,
+    DEFAULT_TRAY_EFFECTS,
     DIAGNOSTICS_FILE,
     DIM,
     EFFECTS,
@@ -49,6 +63,8 @@ from .constants import (
     PRESETS,
     SCREEN_MODES,
     SUCCESS,
+    SUPPORT_ENABLED,
+    effect_icon,
     resource_path,
     TEXT,
     WARNING,
@@ -57,6 +73,9 @@ from .constants import (
     ZONE_EFFECT_BY_ID,
     ZONE_LABELS,
 )
+from .device_discovery import KIND_LABELS as DEVICE_KIND_LABELS
+from .device_discovery import DeviceDiscovery
+from .direct_rgb import DirectRGBSync
 from .effects import EffectEngine
 from .hooks import Hooks
 from .keyboard import KeyboardController
@@ -84,6 +103,48 @@ SUPPORT_PROMPT_MIN_LAUNCHES = 6
 SUPPORT_PROMPT_COOLDOWN = 30 * 24 * 60 * 60
 SUPPORT_PROMPT_SNOOZE = 14 * 24 * 60 * 60
 
+# Large device-card icon palette.  Colours identify a device family at a
+# glance; the shapes are drawn directly on a Tk canvas so no icon files are
+# needed inside the one-file EXE.
+DEVICE_ICON_ACCENT = {
+    "keyboard": "#4da3ff",
+    "mouse": "#7dd3fc",
+    "mousepad": "#38bdf8",
+    "headset": "#f472b6",
+    "speaker": "#fbbf24",
+    "microphone": "#fb7185",
+    "strip": "#22d3ee",
+    "cooler": "#60a5fa",
+    "fan": "#818cf8",
+    "motherboard": "#34d399",
+    "memory": "#c084fc",
+    "gpu": "#f59e0b",
+    "controller": "#3ddc97",
+    "lighting": "#ffb84d",
+    "usb": "#94a0b4",
+    "openrgb": "#b794f4",
+    "bluetooth": "#67e8f9",
+}
+DEVICE_ICON_TINT = {
+    "keyboard": "#15283d",
+    "mouse": "#142a38",
+    "mousepad": "#132b3b",
+    "headset": "#311a2a",
+    "speaker": "#302615",
+    "microphone": "#301b23",
+    "strip": "#0f2d34",
+    "cooler": "#17263c",
+    "fan": "#1b1e38",
+    "motherboard": "#132d27",
+    "memory": "#261a38",
+    "gpu": "#332510",
+    "controller": "#123027",
+    "lighting": "#332814",
+    "usb": "#202531",
+    "openrgb": "#241c38",
+    "bluetooth": "#123038",
+}
+
 
 def _visible_audio_styles() -> list[tuple[str, str, str]]:
     return [item for item in AUDIO_STYLES if ZONE_EDITION or item[0] != "zones"]
@@ -95,6 +156,13 @@ def _visible_screen_modes() -> list[tuple[str, str, str]]:
 
 def _support_qr_path() -> Path:
     return resource_path(SUPPORT_QR_NAME)
+
+
+def _support_available() -> bool:
+    """True only in builds that intentionally expose the donation UI."""
+    return bool(SUPPORT_ENABLED) and (
+        bool(SUPPORT_URL) or _support_qr_path().exists()
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -430,6 +498,10 @@ class RGBApp:
 
         self._closing = False
         self._starting = False
+        self._current_page = ""
+        self._devices_signature_cache: tuple[Any, ...] | None = None
+        self._add_device_window: tk.Toplevel | None = None
+        self._device_dialogs: dict[str, tk.Toplevel] = {}
         self._ui_queue: queue.Queue[Callable[[], None]] = queue.Queue()
         self._save_job = None
         self._poll_job = None
@@ -445,6 +517,7 @@ class RGBApp:
         self._update_check_running = False
         self._support_toast: tk.Frame | None = None
         self._support_toast_job: str | None = None
+        self._about_qr_photo: Any = None
         self._support_qr_photo: Any = None
         self._support_window: tk.Toplevel | None = None
 
@@ -455,7 +528,17 @@ class RGBApp:
         self._zone_hex_entries: list[tk.Entry] = []
         self._zone_apply_var = tk.BooleanVar(value=True)
         self.rgb_sync = OpenRGBSync(self.settings)
-        self.effects.set_external_sync(self.rgb_sync.request_sync)
+        self.ble_sync = BleStripSync(self.settings)
+        self.direct_rgb_sync = DirectRGBSync(self.settings)
+        self.device_discovery = DeviceDiscovery()
+        self.effects.set_external_sync(self._external_sync)
+        self._tray_effect_vars: dict[str, tk.BooleanVar] = {}
+        self._tray_effects_window: tk.Toplevel | None = None
+        self._ble_devices: list[BleDeviceInfo] = []
+        self._ble_device_map: dict[str, str] = {}
+        self._ble_device_names: dict[str, str] = {}
+        self._ble_scanning = False
+        self._ble_testing = False
         self._audio_devices = []
         self._audio_device_labels: list[str] = []
         self._audio_device_map: dict[str, str] = {}
@@ -474,7 +557,7 @@ class RGBApp:
         self._build_pages()
         self._build_footer()
 
-        self.tray = TrayIcon(self._tray_dispatch)
+        self.tray = TrayIcon(self._tray_dispatch, self._tray_effect_ids)
         self._refresh_audio_devices(initial=True)
         self._refresh_monitors(initial=True)
         self._update_kb_info()
@@ -488,6 +571,12 @@ class RGBApp:
         self.root.report_callback_exception = self._report_callback_exception
         self.root.after(60, self._post_start)
         self.root.after(250, self._ensure_window_fits)
+
+    def _external_sync(self, color: tuple[int, int, int], zones: list[tuple[int, int, int]] | None) -> None:
+        """Forward one rendered frame to every optional external bridge."""
+        self.rgb_sync.request_sync(color, zones)
+        self.ble_sync.request_sync(color, zones)
+        self.direct_rgb_sync.request_sync(color, zones)
 
     # ------------------------------------------------------------------
     # Window / theme
@@ -594,7 +683,9 @@ class RGBApp:
         left.pack(side="left", fill="y")
         logo = tk.Canvas(left, width=36, height=36, bg=BG_ALT, highlightthickness=0)
         logo.create_rectangle(2, 2, 34, 34, fill=CARD, outline=BORDER)
-        logo.create_text(18, 18, text="L", fill=ACCENT, font=(FONT_SEMI, 17, "bold"))
+        logo.create_text(
+            18, 18, text=APP_NAME[:1].upper(), fill=ACCENT, font=(FONT_SEMI, 17, "bold")
+        )
         logo.pack(side="left", padx=(0, 11))
         titles = tk.Frame(left, bg=BG_ALT)
         titles.pack(side="left")
@@ -684,6 +775,7 @@ class RGBApp:
             ("effects", "Effects"),
             ("audio", "Audio Sync"),
             ("screen", "Screen Sync"),
+            ("devices", "Devices"),
         ]
         for name, label in nav:
             button = tk.Button(
@@ -836,7 +928,7 @@ class RGBApp:
         right.pack(side="right", fill="y")
         self.footer_support = tk.Button(
             right,
-            text="♡ Support",
+            text="☕ Support",
             command=self._open_support,
             bg=BG_ALT,
             fg=MUTED,
@@ -849,7 +941,7 @@ class RGBApp:
             font=(FONT, 8),
             cursor="hand2",
         )
-        if SUPPORT_URL or _support_qr_path().exists():
+        if _support_available():
             self.footer_support.pack(side="right", padx=(14, 0), pady=2)
         self.footer_engine_label = tk.Label(
             right, text="Engine: —", bg=BG_ALT, fg=DIM, font=(FONT, 8)
@@ -870,6 +962,7 @@ class RGBApp:
         self._build_effects_page()
         self._build_audio_page()
         self._build_screen_page()
+        self._build_devices_page()
         self._build_settings_page()
         self._build_about_page()
 
@@ -987,11 +1080,14 @@ class RGBApp:
             return
         Tooltip.hide_all()
         page.tkraise()
+        self._current_page = name
         for key, button in self.nav_buttons.items():
             if key == name:
                 button.configure(bg=CARD, fg=TEXT, font=(FONT_SEMI, 10))
             else:
                 button.configure(bg=BG_ALT, fg=MUTED, font=(FONT, 10))
+        if name == "devices" and hasattr(self, "devices_scroll"):
+            self._refresh_devices_page()
         if save:
             self.settings.last_page = name
             self._schedule_save()
@@ -1629,7 +1725,8 @@ class RGBApp:
             for col in range(4):
                 grid.grid_columnconfigure(col, weight=1)
             for index, effect in enumerate(items):
-                label = effect["label"]
+                icon = effect_icon(effect["id"])
+                label = f"{icon}  {effect['label']}" if icon else effect["label"]
                 desc = effect["desc"]
                 button = tk.Button(
                     grid,
@@ -2330,6 +2427,1812 @@ class RGBApp:
         self._schedule_save()
 
     # ------------------------------------------------------------------
+    # Devices page
+    # ------------------------------------------------------------------
+    def _build_devices_page(self) -> None:
+        page = self._new_page("devices")
+        self._page_header(
+            page,
+            "Devices",
+            "Keyboards, controllers, OpenRGB parts, strips and driver-present "
+            "peripherals in one place. Right-click any card to adjust it.",
+        )
+        toolbar = tk.Frame(page, bg=BG)
+        toolbar.pack(fill="x", padx=22, pady=(0, 10))
+        self._button(
+            toolbar, "+  Add RGB device", self._open_add_device_dialog, "primary"
+        ).pack(side="left")
+        self._button(
+            toolbar, "Rescan devices", self._rescan_devices, "secondary"
+        ).pack(side="left", padx=(7, 0))
+        self.devices_summary_label = tk.Label(
+            toolbar,
+            text="",
+            bg=BG,
+            fg=MUTED,
+            font=(FONT, 8),
+            anchor="e",
+            justify="right",
+        )
+        self.devices_summary_label.pack(side="right", fill="x", expand=True)
+
+        self.devices_scroll = ScrollFrame(page, bg=BG)
+        self.devices_scroll.pack(fill="both", expand=True, padx=22, pady=(0, 16))
+        self._refresh_devices_page(force=True)
+
+    def _device_signature(self) -> tuple[Any, ...]:
+        info = self.keyboard.info
+        direct = self.direct_rgb_sync.status()
+        rgb = self.rgb_sync.status()
+        ble = self.ble_sync.status()
+        discovery = self.device_discovery.status()
+        return (
+            info.model_name,
+            info.keyboard_type,
+            info.channel,
+            self.keyboard.status().get("mode", "none"),
+            bool(self.settings.direct_rgb_sync),
+            direct.get("state"),
+            direct.get("detail"),
+            tuple(device.get("key", "") for device in direct.get("devices", [])),
+            int(getattr(self.settings, "direct_rgb_brightness", 100)),
+            bool(self.settings.openrgb_sync),
+            rgb.get("state"),
+            rgb.get("detail"),
+            tuple(
+                (
+                    device.get("identifier", ""),
+                    device.get("name", ""),
+                    device.get("type", ""),
+                    device.get("leds", 0),
+                    device.get("zones", 0),
+                    bool(device.get("enabled", True)),
+                )
+                for device in rgb.get("device_list", [])
+            ),
+            bool(self.settings.ble_strip_sync),
+            ble.get("state"),
+            ble.get("detail"),
+            self.settings.ble_strip_address,
+            self.settings.ble_strip_name,
+            discovery.get("state"),
+            discovery.get("detail"),
+            tuple(
+                (
+                    device.get("key", ""),
+                    device.get("name", ""),
+                    device.get("kind", ""),
+                    device.get("detail", ""),
+                )
+                for device in discovery.get("devices", [])
+            ),
+            tuple(self.settings.openrgb_disabled_devices),
+        )
+
+    def _refresh_devices_page(self, force: bool = False) -> None:
+        if self._closing or not hasattr(self, "devices_scroll"):
+            return
+        try:
+            signature = self._device_signature()
+        except Exception:
+            log.exception("Could not collect device-page state")
+            return
+        if not force and signature == self._devices_signature_cache:
+            return
+        self._devices_signature_cache = signature
+        scroll = self.devices_scroll
+        try:
+            position = scroll.canvas.yview()[0]
+        except Exception:
+            position = 0.0
+
+        for child in scroll.inner.winfo_children():
+            child.destroy()
+
+        sections = self._collect_device_sections()
+        total = sum(len(section["cards"]) for section in sections)
+        detected = sum(
+            1
+            for section in sections
+            for device in section["cards"]
+            if device.get("connected")
+        )
+        if hasattr(self, "devices_summary_label"):
+            self.devices_summary_label.configure(
+                text=(
+                    f"{detected} connected  |  {total} shown  |  "
+                    "Windows auto-detect on"
+                )
+            )
+
+        intro = tk.Frame(scroll.inner, bg=BG)
+        intro.pack(fill="x", pady=(0, 4))
+        tk.Label(
+            intro,
+            text=(
+                "Device cards are grouped by type and tagged by source. Cards "
+                "marked Windows PnP or HID LampArray are detected automatically; "
+                "use OpenRGB or the vendor app to change lighting on devices "
+                f"without a direct {APP_NAME} protocol."
+            ),
+            bg=BG,
+            fg=DIM,
+            font=(FONT, 8),
+            justify="left",
+            anchor="w",
+            wraplength=820,
+        ).pack(fill="x")
+
+        self._render_device_connections(scroll.inner)
+        for section in sections:
+            self._render_device_section(scroll.inner, section)
+
+        try:
+            scroll.inner.update_idletasks()
+            scroll.canvas.configure(scrollregion=scroll.canvas.bbox("all"))
+            scroll.canvas.yview_moveto(position)
+        except Exception:
+            pass
+
+    def _collect_device_sections(self) -> list[dict[str, Any]]:
+        direct = self.direct_rgb_sync.status()
+        direct_devices = list(direct.get("devices", []))
+        controllers: list[dict[str, Any]] = []
+        for device in direct_devices:
+            transport = str(device.get("transport", "USB"))
+            state = str(direct.get("state", "idle"))
+            syncing = state == "syncing"
+            controllers.append(
+                {
+                    "key": f"controller:{device.get('key', device.get('name', ''))}",
+                    "name": str(device.get("name", "Sony controller")),
+                    "kind": "controller",
+                    "type_label": "Sony DualShock 4 lightbar",
+                    "status": "Syncing lightbar" if syncing else "Connected",
+                    "status_color": SUCCESS if syncing else WARNING,
+                    "detail": (
+                        f"{transport}  |  "
+                        f"{int(getattr(self.settings, 'direct_rgb_brightness', 100))}% "
+                        "brightness"
+                    ),
+                    "connected": True,
+                    "adjust_kind": "controller",
+                    "source": "Direct HID",
+                    "device_id": str(device.get("key", "")),
+                }
+            )
+        controller_empty = None
+        if not controllers:
+            state = str(direct.get("state", "idle"))
+            detail = str(direct.get("detail", "Looking for a controller..."))
+            if not direct.get("enabled"):
+                title = "Controller sync is off"
+                detail = (
+                    "Turn on direct controller sync to mirror the current "
+                    "colour to a DualShock 4 lightbar."
+                )
+                button = "Turn on controller sync"
+                action = lambda: self._set_controller_sync(True)
+            elif state == "error":
+                title = "Controller detected, but unavailable"
+                button = "Rescan controllers"
+                action = self._rescan_devices
+            elif state == "no_device":
+                title = "No controller detected"
+                detail = (
+                    "Connect a DualShock 4 over USB or Bluetooth, then rescan. "
+                    "Other controllers can still be routed through OpenRGB."
+                )
+                button = "Find controllers"
+                action = self._rescan_devices
+            else:
+                title = "Looking for a controller..."
+                button = "Rescan controllers"
+                action = self._rescan_devices
+            controller_empty = {
+                "title": title,
+                "detail": detail,
+                "button": button,
+                "action": action,
+                "kind": "controller",
+            }
+
+        rgb = self.rgb_sync.status()
+        openrgb_cards: list[dict[str, Any]] = []
+        for device in rgb.get("device_list", []):
+            type_label = str(device.get("type", "RGB device"))
+            enabled = bool(device.get("enabled", True))
+            openrgb_cards.append(
+                {
+                    "key": "openrgb:" + str(device.get("identifier", device.get("name", ""))),
+                    "name": str(device.get("name", "OpenRGB device")),
+                    "kind": self._openrgb_icon_kind(type_label),
+                    "type_label": f"OpenRGB  |  {type_label}",
+                    "status": "Syncing" if enabled else "Paused for this device",
+                    "status_color": SUCCESS if enabled else WARNING,
+                    "detail": (
+                        f"{int(device.get('leds', 0))} LEDs  |  "
+                        f"{int(device.get('zones', 0))} zones  |  "
+                        f"{rgb.get('host')}:{rgb.get('port')}"
+                    ),
+                    "connected": bool(enabled),
+                    "adjust_kind": "openrgb",
+                    "source": "OpenRGB SDK",
+                    "openrgb_identifier": str(device.get("identifier", "")),
+                    "enabled": enabled,
+                }
+            )
+
+        ble = self.ble_sync.status()
+        bluetooth_cards: list[dict[str, Any]] = []
+        if self.settings.ble_strip_address.strip():
+            state = str(ble.get("state", "disabled"))
+            enabled = bool(ble.get("enabled"))
+            if not enabled:
+                status_text, status_color = "Sync off", MUTED
+            elif state == "connected":
+                status_text, status_color = "Syncing strip", SUCCESS
+            elif state in {"error", "unavailable", "needs_device"}:
+                status_text, status_color = "Not connected", DANGER
+            else:
+                status_text, status_color = "Connecting...", WARNING
+            bluetooth_cards.append(
+                {
+                    "key": "bluetooth:" + self.settings.ble_strip_address.lower(),
+                    "name": self.settings.ble_strip_name.strip()
+                    or "Bluetooth LED strip",
+                    "kind": "strip",
+                    "type_label": "Bluetooth LED strip",
+                    "status": status_text,
+                    "status_color": status_color,
+                    "detail": (
+                        f"{self.settings.ble_strip_address}  |  "
+                        f"{ble_protocol_label(self.settings.ble_strip_protocol)}"
+                    ),
+                    "connected": enabled and state == "connected",
+                    "adjust_kind": "bluetooth",
+                    "source": "Bluetooth LE",
+                    "device_id": self.settings.ble_strip_address,
+                }
+            )
+
+        discovery = self.device_discovery.status()
+        known_names = {
+            " ".join(str(device.get("name", "")).lower().split())
+            for device in list(rgb.get("device_list", []))
+            + list(direct_devices)
+            + list(bluetooth_cards)
+        }
+        generic_cards: list[dict[str, Any]] = []
+        for device in discovery.get("devices", []):
+            name = str(device.get("name", "Detected device"))
+            norm = " ".join(name.lower().split())
+            if norm in known_names:
+                continue
+            # Windows exposes the DS4 gamepad collection separately from the
+            # Bluetooth parent.  The direct card already represents it.
+            if (
+                str(device.get("kind")) == "controller"
+                and direct_devices
+                and norm == "wireless controller"
+            ):
+                continue
+            kind = str(device.get("kind", "usb"))
+            generic_cards.append(
+                {
+                    "key": str(device.get("key", "pnp:" + norm)),
+                    "name": name,
+                    "kind": kind,
+                    "type_label": DEVICE_KIND_LABELS.get(
+                        kind, kind.replace("_", " ").title()
+                    ),
+                    "status": str(device.get("status", "Driver present")),
+                    "status_color": SUCCESS,
+                    "detail": str(device.get("detail", "Detected by Windows")),
+                    "connected": True,
+                    "adjust_kind": "generic",
+                    "source": str(device.get("source", "Windows PnP")),
+                    "device_id": str(device.get("device_id", "")),
+                    "manufacturer": str(device.get("manufacturer", "")),
+                    "control": str(device.get("control", "OpenRGB or vendor app")),
+                    "pnp_class": str(device.get("pnp_class", "")),
+                    "service": str(device.get("service", "")),
+                }
+            )
+
+        all_cards = (
+            [self._keyboard_device_card()]
+            + controllers
+            + openrgb_cards
+            + bluetooth_cards
+            + generic_cards
+        )
+        grouped: dict[str, list[dict[str, Any]]] = {
+            "keyboard": [],
+            "controller": [],
+            "mice": [],
+            "audio": [],
+            "lighting": [],
+            "internal": [],
+            "other": [],
+        }
+        for card in all_cards:
+            kind = str(card.get("kind", "usb"))
+            adjust_kind = str(card.get("adjust_kind", ""))
+            if adjust_kind == "keyboard" or kind == "keyboard":
+                group = "keyboard"
+            elif adjust_kind == "controller" or kind == "controller":
+                group = "controller"
+            elif kind in {"mouse", "mousepad"}:
+                group = "mice"
+            elif kind in {"headset", "speaker", "microphone"}:
+                group = "audio"
+            elif kind in {"strip", "lighting"}:
+                group = "lighting"
+            elif kind in {"cooler", "fan", "motherboard", "memory", "gpu"}:
+                group = "internal"
+            else:
+                group = "other"
+            grouped[group].append(card)
+
+        discovery_detail = str(
+            discovery.get("detail", "Scanning Windows for lighting devices...")
+        )
+        if not discovery_detail or discovery_detail.startswith("No extra lighting"):
+            discovery_detail = (
+                "Windows did not report another driver-present lighting "
+                "peripheral. Internal parts usually appear through OpenRGB."
+            )
+        return [
+            {
+                "title": "Keyboard",
+                "subtitle": "Built-in laptop lighting and detected external keyboards",
+                "action_text": "Keyboard setup",
+                "action": lambda: self._focus_main_page("settings"),
+                "cards": grouped["keyboard"],
+                "empty": None,
+            },
+            {
+                "title": "Controllers",
+                "subtitle": "Sony lightbars and other Windows-detected game controllers",
+                "action_text": "Add controller",
+                "action": self._open_add_device_dialog,
+                "cards": grouped["controller"],
+                "empty": controller_empty,
+            },
+            {
+                "title": "Mice & mousepads",
+                "subtitle": "Pointer lighting and RGB desk mats",
+                "action_text": "Add device",
+                "action": self._open_add_device_dialog,
+                "cards": grouped["mice"],
+                "empty": {
+                    "title": "No mice or mousepads detected",
+                    "detail": (
+                        "Connect the USB receiver or cable. OpenRGB usually "
+                        "exposes lighting controls for supported mice and mats; "
+                        "Windows may report the device without an RGB protocol."
+                    ),
+                    "button": "Add mouse or mousepad",
+                    "action": self._open_add_device_dialog,
+                    "kind": "mousepad",
+                },
+            },
+            {
+                "title": "Audio",
+                "subtitle": "Headsets, headphones, speakers and microphones",
+                "action_text": "Add device",
+                "action": self._open_add_device_dialog,
+                "cards": grouped["audio"],
+                "empty": {
+                    "title": "No audio lighting devices detected",
+                    "detail": (
+                        "USB and wireless headsets, speakers and microphones "
+                        "appear once their driver is present. Use OpenRGB or the "
+                        "vendor app to change their lighting."
+                    ),
+                    "button": "Add audio device",
+                    "action": self._open_add_device_dialog,
+                    "kind": "headset",
+                },
+            },
+            {
+                "title": "Lighting strips & lights",
+                "subtitle": "Bluetooth strips, USB light bars, neon and case lights",
+                "action_text": "Add device",
+                "action": self._open_add_device_dialog,
+                "cards": grouped["lighting"],
+                "empty": {
+                    "title": "No RGB strip or light detected",
+                    "detail": (
+                        "Scan for a whole-strip Bluetooth controller here, or "
+                        "connect a USB strip and let OpenRGB expose its lighting "
+                        "zones."
+                    ),
+                    "button": "Add Bluetooth strip",
+                    "action": self._open_ble_setup,
+                    "kind": "strip",
+                },
+            },
+            {
+                "title": "Cooling & internal components",
+                "subtitle": "AIO pumps, CPU fans, case fans, motherboards, RAM and GPUs",
+                "action_text": "Add device",
+                "action": self._open_add_device_dialog,
+                "cards": grouped["internal"],
+                "empty": {
+                    "title": "No internal RGB detected",
+                    "detail": (
+                        "AIO pumps, fan hubs, motherboard, RAM and GPU lighting "
+                        "are normally exposed through OpenRGB or the vendor "
+                        "utility, not a vendor-neutral Windows API."
+                    ),
+                    "button": "Add internal RGB",
+                    "action": self._open_openrgb_setup,
+                    "kind": "motherboard",
+                },
+            },
+            {
+                "title": "Other USB / HID lighting",
+                "subtitle": f"Driver-present peripherals without a direct {APP_NAME} protocol",
+                "action_text": "Rescan Windows",
+                "action": self._rescan_devices,
+                "cards": grouped["other"],
+                "empty": {
+                    "title": "No other lighting devices",
+                    "detail": discovery_detail,
+                    "button": "Rescan Windows devices",
+                    "action": self._rescan_devices,
+                    "kind": "lighting",
+                },
+            },
+        ]
+
+    def _render_device_connections(self, parent: tk.Widget) -> None:
+        rgb = self.rgb_sync.status()
+        ble = self.ble_sync.status()
+        discovery = self.device_discovery.status()
+
+        rgb_state = str(rgb.get("state", "disabled"))
+        if not rgb.get("enabled"):
+            rgb_text, rgb_color = "Off", MUTED
+        elif rgb_state == "connected":
+            rgb_text, rgb_color = str(rgb.get("detail", "Connected")), SUCCESS
+        elif rgb_state in {"error", "unavailable"}:
+            rgb_text, rgb_color = str(rgb.get("detail", "Not connected")), DANGER
+        else:
+            rgb_text, rgb_color = str(rgb.get("detail", "Waiting")), WARNING
+
+        ble_state = str(ble.get("state", "disabled"))
+        if not self.settings.ble_strip_address.strip():
+            ble_text, ble_color = "No strip added", MUTED
+        elif not ble.get("enabled"):
+            ble_text, ble_color = "Sync off", MUTED
+        elif ble_state == "connected":
+            ble_text, ble_color = str(ble.get("detail", "Connected")), SUCCESS
+        elif ble_state in {"error", "unavailable", "needs_device"}:
+            ble_text, ble_color = str(ble.get("detail", "Not connected")), DANGER
+        else:
+            ble_text, ble_color = str(ble.get("detail", "Connecting")), WARNING
+
+        discovered = discovery.get("devices", [])
+        disc_state = str(discovery.get("state", "idle"))
+        if disc_state == "error":
+            disc_text, disc_color = str(discovery.get("detail", "Scan failed")), DANGER
+        elif disc_state == "scanning":
+            disc_text, disc_color = "Scanning Windows...", WARNING
+        else:
+            disc_text = (
+                f"{len(discovered)} driver-present device"
+                f"{'s' if len(discovered) != 1 else ''}"
+            )
+            disc_color = SUCCESS if discovered else MUTED
+
+        cards = [
+            (
+                "OpenRGB",
+                rgb_text,
+                rgb_color,
+                "Setup",
+                self._open_openrgb_setup,
+            ),
+            (
+                "Bluetooth strip",
+                ble_text,
+                ble_color,
+                "Setup",
+                self._open_ble_setup,
+            ),
+            (
+                "Windows detection",
+                disc_text,
+                disc_color,
+                "Rescan",
+                self._rescan_devices,
+            ),
+        ]
+        grid = tk.Frame(parent, bg=BG)
+        grid.pack(fill="x", pady=(8, 1))
+        for column in range(3):
+            grid.grid_columnconfigure(column, weight=1, uniform="device-connection")
+        for index, (title, detail, color, button, action) in enumerate(cards):
+            card = tk.Frame(
+                grid,
+                bg=BG_ALT,
+                highlightbackground=BORDER,
+                highlightthickness=1,
+            )
+            card.grid(
+                row=0,
+                column=index,
+                sticky="nsew",
+                padx=(0, 8) if index < 2 else (0, 0),
+            )
+            inner = tk.Frame(card, bg=BG_ALT)
+            inner.pack(fill="both", expand=True, padx=10, pady=7)
+            title_row = tk.Frame(inner, bg=BG_ALT)
+            title_row.pack(fill="x")
+            dot = tk.Canvas(
+                title_row, width=10, height=10, bg=BG_ALT, highlightthickness=0
+            )
+            dot.create_oval(1, 1, 9, 9, fill=color, outline="")
+            dot.pack(side="left", padx=(0, 5))
+            tk.Label(
+                title_row,
+                text=title,
+                bg=BG_ALT,
+                fg=TEXT,
+                font=(FONT_SEMI, 9),
+                anchor="w",
+            ).pack(side="left")
+            tk.Button(
+                title_row,
+                text=button,
+                command=action,
+                bg=BG_ALT,
+                fg=ACCENT,
+                activebackground=CARD,
+                activeforeground=ACCENT_HOVER,
+                relief="flat",
+                bd=0,
+                padx=3,
+                pady=0,
+                font=(FONT, 8),
+                cursor="hand2",
+            ).pack(side="right")
+            tk.Label(
+                inner,
+                text=detail,
+                bg=BG_ALT,
+                fg=MUTED,
+                font=(FONT, 8),
+                anchor="w",
+                justify="left",
+                wraplength=290,
+            ).pack(fill="x", pady=(2, 0))
+
+    def _keyboard_device_card(self) -> dict[str, Any]:
+        info = self.keyboard.info
+        status = self.keyboard.status()
+        available = self.keyboard.available
+        mode = str(status.get("mode", "none"))
+        mode_label = {
+            "direct": "DLL direct",
+            "wmi": "3-zone WMI",
+            "cli": "Official CLI",
+            "none": "Engine unavailable",
+        }.get(mode, mode)
+        active_layout = "3-zone" if ZONE_EDITION else "single-zone"
+        name = info.model_name or "Laptop keyboard"
+        return {
+            "key": "keyboard:built-in",
+            "name": name,
+            "kind": "keyboard",
+            "type_label": f"{info.type_label}  |  {active_layout} layout",
+            "status": "Connected" if available else "Keyboard engine unavailable",
+            "status_color": SUCCESS if available else DANGER,
+            "detail": (
+                f"{mode_label}  |  {info.channel} channel  |  "
+                f"{info.model_id_hex}"
+            ),
+            "connected": available,
+            "adjust_kind": "keyboard",
+            "source": "Laptop hardware",
+            "device_id": info.model_id_hex,
+        }
+
+    def _openrgb_icon_kind(self, type_label: str) -> str:
+        low = type_label.lower()
+        for token, kind in (
+            ("mousemat", "mousepad"),
+            ("mouse pad", "mousepad"),
+            ("keyboard", "keyboard"),
+            ("keypad", "keyboard"),
+            ("mouse", "mouse"),
+            ("headset", "headset"),
+            ("speaker", "speaker"),
+            ("microphone", "microphone"),
+            ("motherboard", "motherboard"),
+            ("dram", "memory"),
+            ("memory", "memory"),
+            ("gpu", "gpu"),
+            ("graphics", "gpu"),
+            ("cooler", "cooler"),
+            ("fan", "fan"),
+            ("strip", "strip"),
+            ("led", "strip"),
+            ("light", "lighting"),
+            ("controller", "controller"),
+            ("gamepad", "controller"),
+            ("case", "cooler"),
+        ):
+            if token in low:
+                return kind
+        return "openrgb"
+
+    def _render_device_section(
+        self, parent: tk.Widget, section: dict[str, Any]
+    ) -> None:
+        head = tk.Frame(parent, bg=BG)
+        head.pack(fill="x", pady=(12, 6))
+        title_row = tk.Frame(head, bg=BG)
+        title_row.pack(side="left", fill="x", expand=True)
+        tk.Label(
+            title_row,
+            text=section["title"],
+            bg=BG,
+            fg=TEXT,
+            font=(FONT_SEMI, 12),
+            anchor="w",
+        ).pack(side="left")
+        cards = list(section.get("cards", []))
+        tk.Label(
+            title_row,
+            text=str(len(cards)),
+            bg=CARD,
+            fg=MUTED,
+            font=(FONT_SEMI, 8),
+            padx=6,
+            pady=1,
+        ).pack(side="left", padx=(8, 0))
+        tk.Label(
+            title_row,
+            text=section.get("subtitle", ""),
+            bg=BG,
+            fg=DIM,
+            font=(FONT, 8),
+            anchor="w",
+        ).pack(side="left", padx=(10, 0))
+        action = section.get("action")
+        if action is not None and section.get("action_text"):
+            tk.Button(
+                head,
+                text=str(section["action_text"]),
+                command=action,
+                bg=BG,
+                fg=ACCENT,
+                activebackground=CARD,
+                activeforeground=ACCENT_HOVER,
+                relief="flat",
+                bd=0,
+                padx=4,
+                pady=2,
+                font=(FONT, 8),
+                cursor="hand2",
+            ).pack(side="right")
+
+        grid = tk.Frame(parent, bg=BG)
+        grid.pack(fill="x")
+        grid.grid_columnconfigure(0, weight=1, uniform="device-card")
+        grid.grid_columnconfigure(1, weight=1, uniform="device-card")
+        if cards:
+            if len(cards) == 1:
+                self._make_device_card(
+                    grid, cards[0], 0, 0, columnspan=2, wide=True
+                )
+            else:
+                for index, device in enumerate(cards):
+                    self._make_device_card(grid, device, index // 2, index % 2)
+        elif section.get("empty"):
+            empty = section["empty"]
+            self._make_empty_device_card(
+                grid,
+                title=str(empty.get("title", "No device")),
+                detail=str(empty.get("detail", "")),
+                button=str(empty.get("button", "")),
+                action=empty.get("action"),
+                kind=str(empty.get("kind", "lighting")),
+            )
+
+    def _make_device_card(
+        self,
+        parent: tk.Widget,
+        device: dict[str, Any],
+        row: int,
+        column: int,
+        columnspan: int = 1,
+        wide: bool = False,
+    ) -> None:
+        outer = tk.Frame(
+            parent,
+            bg=CARD,
+            highlightbackground=BORDER,
+            highlightthickness=1,
+        )
+        outer.grid(
+            row=row,
+            column=column,
+            columnspan=columnspan,
+            sticky="nsew",
+            padx=(0, 10),
+            pady=(0, 10),
+        )
+        inner = tk.Frame(outer, bg=CARD)
+        inner.pack(fill="both", expand=True, padx=13, pady=11)
+        top = tk.Frame(inner, bg=CARD)
+        top.pack(fill="x")
+        icon = tk.Canvas(
+            top, width=72, height=72, bg=CARD, highlightthickness=0, bd=0
+        )
+        icon.pack(side="left", padx=(0, 11))
+        self._draw_device_icon(icon, str(device.get("kind", "usb")), 72)
+        text = tk.Frame(top, bg=CARD)
+        text.pack(side="left", fill="both", expand=True)
+        name_label = tk.Label(
+            text,
+            text=str(device.get("name", "RGB device")),
+            bg=CARD,
+            fg=TEXT,
+            font=(FONT_SEMI, 10),
+            anchor="w",
+            justify="left",
+            wraplength=620 if wide else 245,
+        )
+        name_label.pack(fill="x")
+        tk.Label(
+            text,
+            text=str(device.get("type_label", "RGB device")),
+            bg=CARD,
+            fg=DIM,
+            font=(FONT, 8),
+            anchor="w",
+            justify="left",
+            wraplength=620 if wide else 245,
+        ).pack(fill="x", pady=(1, 3))
+        status_row = tk.Frame(text, bg=CARD)
+        status_row.pack(fill="x")
+        dot = tk.Canvas(status_row, width=10, height=10, bg=CARD, highlightthickness=0)
+        dot.create_oval(
+            1,
+            1,
+            9,
+            9,
+            fill=str(device.get("status_color", MUTED)),
+            outline="",
+        )
+        dot.pack(side="left", padx=(0, 5))
+        tk.Label(
+            status_row,
+            text=str(device.get("status", "")),
+            bg=CARD,
+            fg=str(device.get("status_color", MUTED)),
+            font=(FONT, 8),
+            anchor="w",
+        ).pack(side="left", fill="x", expand=True)
+        tk.Label(
+            inner,
+            text=str(device.get("detail", "")),
+            bg=CARD,
+            fg=MUTED,
+            font=(FONT, 8),
+            anchor="w",
+            justify="left",
+            wraplength=650 if wide else 285,
+        ).pack(fill="x", pady=(6, 4))
+        actions = tk.Frame(inner, bg=CARD)
+        actions.pack(fill="x", pady=(2, 0))
+        self._button(
+            actions,
+            "Adjust...",
+            lambda d=device: self._open_device_adjust(d),
+            "secondary",
+        ).pack(side="left")
+        menu_button = tk.Button(
+            actions,
+            text="...",
+            command=lambda: self._popup_device_menu(
+                device,
+                menu_button.winfo_rootx(),
+                menu_button.winfo_rooty() + menu_button.winfo_height(),
+            ),
+            bg=BG_ALT,
+            fg=MUTED,
+            activebackground=CARD_HOVER,
+            activeforeground=TEXT,
+            relief="flat",
+            bd=0,
+            padx=9,
+            pady=7,
+            font=(FONT_SEMI, 9),
+            cursor="hand2",
+        )
+        menu_button.pack(side="left", padx=(6, 0))
+        self._bind_device_context(outer, device)
+
+    def _make_empty_device_card(
+        self,
+        parent: tk.Widget,
+        title: str,
+        detail: str,
+        button: str,
+        action: Callable[[], None] | None,
+        kind: str,
+    ) -> None:
+        outer = tk.Frame(
+            parent,
+            bg=BG_ALT,
+            highlightbackground=BORDER,
+            highlightthickness=1,
+        )
+        outer.grid(
+            row=0,
+            column=0,
+            columnspan=2,
+            sticky="nsew",
+            padx=(0, 10),
+            pady=(0, 10),
+        )
+        inner = tk.Frame(outer, bg=BG_ALT)
+        inner.pack(fill="x", padx=13, pady=11)
+        top = tk.Frame(inner, bg=BG_ALT)
+        top.pack(fill="x")
+        icon = tk.Canvas(
+            top, width=58, height=58, bg=BG_ALT, highlightthickness=0, bd=0
+        )
+        icon.pack(side="left", padx=(0, 11))
+        self._draw_device_icon(icon, kind, 58, muted=True)
+        text = tk.Frame(top, bg=BG_ALT)
+        text.pack(side="left", fill="both", expand=True)
+        tk.Label(
+            text,
+            text=title,
+            bg=BG_ALT,
+            fg=TEXT,
+            font=(FONT_SEMI, 10),
+            anchor="w",
+            justify="left",
+            wraplength=610,
+        ).pack(fill="x")
+        tk.Label(
+            text,
+            text=detail,
+            bg=BG_ALT,
+            fg=MUTED,
+            font=(FONT, 8),
+            anchor="w",
+            justify="left",
+            wraplength=610,
+        ).pack(fill="x", pady=(2, 4))
+        if button and action is not None:
+            self._button(text, button, action, "ghost").pack(anchor="w", pady=(3, 0))
+
+    def _bind_device_context(self, widget: tk.Widget, device: dict[str, Any]) -> None:
+        widget.bind(
+            "<Button-3>",
+            lambda event, d=device: self._popup_device_menu(
+                d, event.x_root, event.y_root
+            ),
+        )
+        for child in widget.winfo_children():
+            self._bind_device_context(child, device)
+
+    def _draw_device_icon(
+        self, canvas: tk.Canvas, kind: str, size: int = 72, muted: bool = False
+    ) -> None:
+        canvas.delete("all")
+        accent = DIM if muted else DEVICE_ICON_ACCENT.get(kind, MUTED)
+        tint = CARD if muted else DEVICE_ICON_TINT.get(kind, CARD_HOVER)
+        dark = BG if not muted else BG_ALT
+        s = float(size)
+        canvas.create_oval(1, 1, s - 1, s - 1, fill=tint, outline="")
+
+        def rect(x1: float, y1: float, x2: float, y2: float, fill: str = accent) -> None:
+            canvas.create_rectangle(
+                int(s * x1), int(s * y1), int(s * x2), int(s * y2),
+                fill=fill, outline="",
+            )
+
+        def oval(x1: float, y1: float, x2: float, y2: float, fill: str = accent) -> None:
+            canvas.create_oval(
+                int(s * x1), int(s * y1), int(s * x2), int(s * y2),
+                fill=fill, outline="",
+            )
+
+        if kind == "keyboard":
+            rect(0.13, 0.30, 0.87, 0.67)
+            for row in range(2):
+                for col in range(6):
+                    x = 0.18 + col * 0.115
+                    y = 0.35 + row * 0.12
+                    rect(x, y, x + 0.075, y + 0.07, dark)
+            rect(0.33, 0.56, 0.67, 0.63, dark)
+        elif kind == "mouse":
+            oval(0.28, 0.15, 0.72, 0.85)
+            rect(0.485, 0.17, 0.515, 0.43, dark)
+            rect(0.47, 0.29, 0.53, 0.36, dark)
+        elif kind == "mousepad":
+            rect(0.12, 0.22, 0.88, 0.78)
+            rect(0.17, 0.28, 0.83, 0.72, dark)
+            oval(0.38, 0.33, 0.62, 0.66, accent)
+            rect(0.49, 0.35, 0.51, 0.48, dark)
+        elif kind == "headset":
+            canvas.create_arc(
+                int(s * 0.18), int(s * 0.17), int(s * 0.82), int(s * 0.83),
+                start=0, extent=180, style="arc", outline=accent, width=max(2, size // 18),
+            )
+            rect(0.17, 0.46, 0.29, 0.70)
+            rect(0.71, 0.46, 0.83, 0.70)
+            oval(0.19, 0.50, 0.27, 0.66, dark)
+            oval(0.73, 0.50, 0.81, 0.66, dark)
+        elif kind == "speaker":
+            rect(0.30, 0.16, 0.70, 0.84)
+            oval(0.38, 0.21, 0.62, 0.42, dark)
+            oval(0.36, 0.49, 0.64, 0.77, dark)
+            oval(0.45, 0.56, 0.55, 0.70, accent)
+        elif kind == "microphone":
+            oval(0.37, 0.14, 0.63, 0.55)
+            canvas.create_arc(
+                int(s * 0.27), int(s * 0.31), int(s * 0.73), int(s * 0.68),
+                start=180, extent=180, style="arc", outline=accent, width=max(2, size // 20),
+            )
+            rect(0.48, 0.66, 0.52, 0.82)
+            rect(0.37, 0.82, 0.63, 0.86)
+        elif kind == "strip":
+            oval(0.08, 0.40, 0.20, 0.60)
+            oval(0.80, 0.40, 0.92, 0.60)
+            rect(0.12, 0.42, 0.88, 0.58)
+            for index, colour in enumerate(("#ff5c6c", "#ffb84d", "#3ddc97", "#4da3ff", "#c084fc")):
+                oval(0.20 + index * 0.13, 0.47, 0.27 + index * 0.13, 0.54, colour)
+        elif kind in {"cooler", "fan"}:
+            canvas.create_oval(
+                int(s * 0.13), int(s * 0.13), int(s * 0.87), int(s * 0.87),
+                outline=accent, width=max(2, size // 20),
+            )
+            oval(0.37, 0.37, 0.63, 0.63)
+            for start in (30, 150, 270):
+                canvas.create_arc(
+                    int(s * 0.22), int(s * 0.22), int(s * 0.78), int(s * 0.78),
+                    start=start, extent=55, style="arc", outline=dark,
+                    width=max(2, size // 18),
+                )
+            oval(0.46, 0.46, 0.54, 0.54, dark)
+        elif kind == "motherboard":
+            rect(0.13, 0.18, 0.87, 0.82)
+            rect(0.21, 0.27, 0.45, 0.45, dark)
+            rect(0.53, 0.26, 0.79, 0.33, dark)
+            rect(0.53, 0.38, 0.79, 0.45, dark)
+            for row in range(2):
+                for col in range(3):
+                    oval(0.25 + col * 0.07, 0.55 + row * 0.10, 0.30 + col * 0.07, 0.60 + row * 0.10, dark)
+            rect(0.72, 0.60, 0.80, 0.76, dark)
+        elif kind == "memory":
+            for x in (0.23, 0.52):
+                rect(x, 0.20, x + 0.25, 0.78)
+                for row in range(3):
+                    rect(x + 0.04, 0.27 + row * 0.15, x + 0.21, 0.33 + row * 0.15, dark)
+                rect(x + 0.03, 0.16, x + 0.22, 0.22, ("#ff5c6c" if x < 0.4 else "#4da3ff"))
+        elif kind == "gpu":
+            rect(0.12, 0.32, 0.88, 0.68)
+            oval(0.20, 0.38, 0.46, 0.62, dark)
+            oval(0.54, 0.38, 0.80, 0.62, dark)
+            oval(0.29, 0.46, 0.37, 0.54, accent)
+            oval(0.63, 0.46, 0.71, 0.54, accent)
+            rect(0.10, 0.26, 0.16, 0.74, DIM)
+        elif kind == "controller":
+            oval(0.08, 0.27, 0.34, 0.72)
+            oval(0.66, 0.27, 0.92, 0.72)
+            rect(0.20, 0.23, 0.80, 0.57)
+            rect(0.25, 0.35, 0.39, 0.40, dark)
+            rect(0.30, 0.30, 0.34, 0.45, dark)
+            oval(0.66, 0.32, 0.72, 0.38, dark)
+            oval(0.75, 0.40, 0.81, 0.46, dark)
+        elif kind == "lighting":
+            oval(0.32, 0.15, 0.68, 0.52)
+            rect(0.43, 0.48, 0.57, 0.68)
+            rect(0.39, 0.68, 0.61, 0.76)
+            for angle in ((0.5, 0.05, 0.5, 0.13), (0.18, 0.22, 0.25, 0.29), (0.82, 0.22, 0.75, 0.29), (0.13, 0.48, 0.21, 0.52), (0.87, 0.48, 0.79, 0.52)):
+                canvas.create_line(
+                    int(s * angle[0]), int(s * angle[1]),
+                    int(s * angle[2]), int(s * angle[3]),
+                    fill=accent, width=max(1, size // 24),
+                )
+        elif kind == "openrgb":
+            colours = ("#ff5c6c", "#ffb84d", "#3ddc97", "#4da3ff", "#c084fc")
+            for row in range(3):
+                for col in range(3):
+                    oval(
+                        0.21 + col * 0.21,
+                        0.21 + row * 0.21,
+                        0.33 + col * 0.21,
+                        0.33 + row * 0.21,
+                        colours[(row * 3 + col) % len(colours)],
+                    )
+        elif kind == "bluetooth":
+            points = (
+                int(s * 0.50), int(s * 0.12),
+                int(s * 0.74), int(s * 0.32),
+                int(s * 0.26), int(s * 0.70),
+                int(s * 0.26), int(s * 0.30),
+                int(s * 0.74), int(s * 0.68),
+                int(s * 0.50), int(s * 0.88),
+            )
+            canvas.create_line(*points, fill=accent, width=max(2, size // 16), joinstyle="miter")
+        else:
+            rect(0.16, 0.40, 0.84, 0.62)
+            rect(0.84, 0.45, 0.92, 0.57, accent)
+            rect(0.22, 0.45, 0.72, 0.57, dark)
+            oval(0.26, 0.49, 0.34, 0.53, accent)
+
+    def _popup_device_menu(
+        self, device: dict[str, Any], x: int, y: int
+    ) -> None:
+        menu = tk.Menu(
+            self.root,
+            tearoff=0,
+            bg=CARD,
+            fg=TEXT,
+            activebackground=ACCENT,
+            activeforeground="#07131f",
+            bd=0,
+            font=(FONT, 9),
+        )
+        menu.add_command(
+            label="Adjust...",
+            command=lambda d=device: self._open_device_adjust(d),
+        )
+        adjust_kind = str(device.get("adjust_kind", "generic"))
+        if adjust_kind == "keyboard":
+            menu.add_separator()
+            menu.add_command(
+                label="Open Effects",
+                command=lambda: self._focus_main_page("effects"),
+            )
+            menu.add_command(
+                label="Keyboard setup",
+                command=lambda: self._focus_main_page("settings"),
+            )
+        elif adjust_kind == "controller":
+            menu.add_separator()
+            menu.add_command(label="Test red", command=self._test_direct_rgb)
+            menu.add_command(label="Rescan controllers", command=self._rescan_devices)
+            menu.add_command(
+                label=(
+                    "Turn lightbar sync off"
+                    if self.settings.direct_rgb_sync
+                    else "Turn lightbar sync on"
+                ),
+                command=lambda: self._set_controller_sync(
+                    not self.settings.direct_rgb_sync
+                ),
+            )
+        elif adjust_kind == "openrgb":
+            menu.add_separator()
+            menu.add_command(
+                label=(
+                    "Pause this device"
+                    if device.get("enabled", True)
+                    else "Resume this device"
+                ),
+                command=lambda d=device: self._toggle_openrgb_device(d),
+            )
+            menu.add_command(
+                label="Test OpenRGB server",
+                command=lambda: self._test_openrgb_async(
+                    self.settings.openrgb_host, self.settings.openrgb_port
+                ),
+            )
+            menu.add_command(
+                label="Open OpenRGB setup", command=self._open_openrgb_setup
+            )
+        elif adjust_kind == "bluetooth":
+            menu.add_separator()
+            menu.add_command(label="Test red", command=self._test_ble_colour)
+            menu.add_command(
+                label="Bluetooth setup", command=self._open_ble_setup
+            )
+        else:
+            menu.add_separator()
+            menu.add_command(
+                label="Open OpenRGB setup", command=self._open_openrgb_setup
+            )
+            menu.add_command(
+                label="Copy hardware ID",
+                command=lambda d=device: self._copy_device_id(d),
+            )
+            menu.add_command(
+                label="Open Device Manager", command=self._open_device_manager
+            )
+        menu.add_separator()
+        menu.add_command(label="Refresh device list", command=self._rescan_devices)
+        try:
+            menu.tk_popup(int(x), int(y))
+        finally:
+            try:
+                menu.grab_release()
+            except Exception:
+                pass
+            try:
+                menu.destroy()
+            except Exception:
+                pass
+
+    # ------------------------------------------------------------------
+    # Add-device and per-device dialogs
+    # ------------------------------------------------------------------
+    def _open_add_device_dialog(self) -> None:
+        if self._add_device_window is not None:
+            try:
+                self._add_device_window.deiconify()
+                self._add_device_window.lift()
+                self._add_device_window.focus_force()
+            except Exception:
+                pass
+            return
+        window = tk.Toplevel(self.root)
+        self._add_device_window = window
+        window.title(f"{APP_NAME} - Add RGB device")
+        window.configure(bg=BG)
+        window.transient(self.root)
+        body = tk.Frame(window, bg=BG)
+        body.pack(fill="both", expand=True, padx=22, pady=18)
+        tk.Label(
+            body,
+            text="Add an RGB device",
+            bg=BG,
+            fg=TEXT,
+            font=(FONT_SEMI, 17),
+            anchor="w",
+        ).pack(fill="x")
+        tk.Label(
+            body,
+            text=(
+                f"{APP_NAME} automatically shows the laptop keyboard and every "
+                "lighting device it can reach, including keyboards, mice, "
+                "mousepads, headsets, speakers, microphones, controllers, "
+                "strips, AIOs, fans, motherboards, RAM, GPUs and other HID "
+                "lighting. Choose a type below to connect or configure it."
+            ),
+            bg=BG,
+            fg=MUTED,
+            font=(FONT, 9),
+            justify="left",
+            anchor="w",
+            wraplength=760,
+        ).pack(fill="x", pady=(2, 14))
+
+        direct_status = self.direct_rgb_sync.status()
+        discovery = self.device_discovery.status()
+        rgb_status = self.rgb_sync.status()
+        options = [
+            {
+                "kind": "keyboard",
+                "title": "Laptop keyboard",
+                "desc": (
+                    "Detected automatically. Open its card to jump to effects "
+                    "and engine settings."
+                ),
+                "button": "Show keyboard",
+                "action": lambda: self._focus_main_page("devices"),
+            },
+            {
+                "kind": "keyboard",
+                "title": "External keyboard",
+                "desc": (
+                    "USB, wireless and RGB keyboards are detected by Windows "
+                    "or exposed through OpenRGB."
+                ),
+                "button": "Add keyboard",
+                "action": self._open_openrgb_setup,
+            },
+            {
+                "kind": "mousepad",
+                "title": "Mouse or mousepad",
+                "desc": (
+                    "Pointer lighting and RGB desk mats. OpenRGB handles most "
+                    "supported models; Windows reports the USB receiver."
+                ),
+                "button": "Add mouse",
+                "action": self._open_openrgb_setup,
+            },
+            {
+                "kind": "headset",
+                "title": "Headset, speaker or microphone",
+                "desc": (
+                    "USB and wireless audio lighting. Use OpenRGB or the "
+                    "vendor app after the Windows audio driver is present."
+                ),
+                "button": "Add audio device",
+                "action": self._open_openrgb_setup,
+            },
+            {
+                "kind": "controller",
+                "title": "Sony controller",
+                "desc": (
+                    "DualShock 4 lightbar over USB or Bluetooth. "
+                    f"{len(direct_status.get('devices', []))} detected now."
+                ),
+                "button": "Find controller",
+                "action": self._add_controller_device,
+            },
+            {
+                "kind": "strip",
+                "title": "RGB strip or light",
+                "desc": (
+                    "Whole-strip Bluetooth controllers such as ELK-BLEDOM, "
+                    "Lotus Lantern and Triones, or a USB strip via OpenRGB."
+                ),
+                "button": "Add strip",
+                "action": self._open_ble_setup,
+            },
+            {
+                "kind": "motherboard",
+                "title": "Cooling & internal components",
+                "desc": (
+                    "AIO pumps, CPU/case fans, motherboards, RAM and GPUs. "
+                    f"OpenRGB reports {int(rgb_status.get('devices', 0))} "
+                    "device(s) now."
+                ),
+                "button": "Open OpenRGB setup",
+                "action": self._open_openrgb_setup,
+            },
+            {
+                "kind": "lighting",
+                "title": "Other Windows lighting",
+                "desc": (
+                    "Windows PnP, HID LampArray and other driver-present "
+                    "USB/HID lighting. "
+                    f"{len(discovery.get('devices', []))} found now."
+                ),
+                "button": "Rescan Windows",
+                "action": self._rescan_devices,
+            },
+        ]
+        grid = tk.Frame(body, bg=BG)
+        grid.pack(fill="both", expand=True)
+        for column in range(2):
+            grid.grid_columnconfigure(column, weight=1, uniform="add-device")
+        for index, option in enumerate(options):
+            card = tk.Frame(
+                grid,
+                bg=CARD,
+                highlightbackground=BORDER,
+                highlightthickness=1,
+            )
+            card.grid(
+                row=index // 2,
+                column=index % 2,
+                sticky="nsew",
+                padx=(0, 10) if index % 2 == 0 else (0, 0),
+                pady=(0, 10),
+            )
+            inner = tk.Frame(card, bg=CARD)
+            inner.pack(fill="both", expand=True, padx=13, pady=11)
+            icon = tk.Canvas(
+                inner, width=58, height=58, bg=CARD, highlightthickness=0
+            )
+            icon.pack(side="left", padx=(0, 10))
+            self._draw_device_icon(icon, str(option["kind"]), 58)
+            text = tk.Frame(inner, bg=CARD)
+            text.pack(side="left", fill="both", expand=True)
+            tk.Label(
+                text,
+                text=str(option["title"]),
+                bg=CARD,
+                fg=TEXT,
+                font=(FONT_SEMI, 10),
+                anchor="w",
+            ).pack(fill="x")
+            tk.Label(
+                text,
+                text=str(option["desc"]),
+                bg=CARD,
+                fg=MUTED,
+                font=(FONT, 8),
+                anchor="w",
+                justify="left",
+                wraplength=330,
+            ).pack(fill="x", pady=(2, 5))
+            self._button(
+                text,
+                str(option["button"]),
+                lambda action=option["action"]: self._run_add_action(action),
+                "secondary",
+            ).pack(anchor="w")
+
+        footer = tk.Frame(body, bg=BG)
+        footer.pack(fill="x", pady=(2, 0))
+        tk.Label(
+            footer,
+            text=(
+                "Internal parts such as AIO pumps, case fans and RAM usually "
+                "appear through OpenRGB. A Windows driver alone does not mean "
+                f"{APP_NAME} has a direct lighting protocol; the card explains "
+                "where to adjust it."
+            ),
+            bg=BG,
+            fg=DIM,
+            font=(FONT, 8),
+            justify="left",
+            anchor="w",
+            wraplength=600,
+        ).pack(side="left", fill="x", expand=True)
+        self._button(footer, "Close", self._close_add_device_dialog, "primary").pack(
+            side="right", padx=(8, 0)
+        )
+
+        window.protocol("WM_DELETE_WINDOW", self._close_add_device_dialog)
+        window.update_idletasks()
+        width = max(780, min(940, window.winfo_reqwidth()))
+        height = max(520, min(720, window.winfo_reqheight()))
+        x = self.root.winfo_rootx() + max(0, (self.root.winfo_width() - width) // 2)
+        y = self.root.winfo_rooty() + max(0, (self.root.winfo_height() - height) // 2)
+        window.geometry(f"{width}x{height}+{x}+{y}")
+        window.focus_force()
+
+    def _run_add_action(self, action: Callable[[], None]) -> None:
+        self._close_add_device_dialog()
+        action()
+
+    def _close_add_device_dialog(self) -> None:
+        window = self._add_device_window
+        self._add_device_window = None
+        if window is not None:
+            try:
+                window.destroy()
+            except Exception:
+                pass
+
+    def _add_controller_device(self) -> None:
+        self._focus_main_page("devices")
+        self._set_controller_sync(True)
+        self._set_status("Looking for a controller...", WARNING)
+
+    def _open_device_adjust(self, device: dict[str, Any]) -> None:
+        key = str(device.get("key", device.get("name", "device")))
+        existing = self._device_dialogs.get(key)
+        if existing is not None:
+            try:
+                existing.deiconify()
+                existing.lift()
+                existing.focus_force()
+            except Exception:
+                pass
+            return
+        window = tk.Toplevel(self.root)
+        self._device_dialogs[key] = window
+        window.title(f"{APP_NAME} - {device.get('name', 'Device')}")
+        window.configure(bg=BG)
+        window.transient(self.root)
+        body = tk.Frame(window, bg=BG)
+        body.pack(fill="both", expand=True, padx=22, pady=18)
+        head = tk.Frame(body, bg=BG)
+        head.pack(fill="x")
+        icon = tk.Canvas(head, width=82, height=82, bg=BG, highlightthickness=0)
+        icon.pack(side="left", padx=(0, 13))
+        self._draw_device_icon(icon, str(device.get("kind", "usb")), 82)
+        title = tk.Frame(head, bg=BG)
+        title.pack(side="left", fill="both", expand=True)
+        tk.Label(
+            title,
+            text=str(device.get("name", "RGB device")),
+            bg=BG,
+            fg=TEXT,
+            font=(FONT_SEMI, 16),
+            anchor="w",
+            justify="left",
+            wraplength=500,
+        ).pack(fill="x")
+        tk.Label(
+            title,
+            text=str(device.get("type_label", "RGB device")),
+            bg=BG,
+            fg=MUTED,
+            font=(FONT, 9),
+            anchor="w",
+        ).pack(fill="x", pady=(2, 6))
+        tk.Label(
+            title,
+            text=str(device.get("status", "")),
+            bg=BG,
+            fg=str(device.get("status_color", MUTED)),
+            font=(FONT_SEMI, 9),
+            anchor="w",
+        ).pack(fill="x")
+        tk.Label(
+            body,
+            text=str(device.get("detail", "")),
+            bg=BG,
+            fg=MUTED,
+            font=(FONT, 8),
+            anchor="w",
+            justify="left",
+            wraplength=620,
+        ).pack(fill="x", pady=(10, 12))
+
+        content = tk.Frame(body, bg=BG)
+        content.pack(fill="both", expand=True)
+        adjust_kind = str(device.get("adjust_kind", "generic"))
+        if adjust_kind == "keyboard":
+            self._device_keyboard_adjust(content)
+        elif adjust_kind == "controller":
+            self._device_controller_adjust(content, device)
+        elif adjust_kind == "openrgb":
+            self._device_openrgb_adjust(content, device)
+        elif adjust_kind == "bluetooth":
+            self._device_bluetooth_adjust(content, device)
+        else:
+            self._device_generic_adjust(content, device)
+
+        footer = tk.Frame(body, bg=BG)
+        footer.pack(fill="x", pady=(12, 0))
+        self._button(footer, "Refresh list", self._rescan_devices, "ghost").pack(
+            side="left"
+        )
+
+        def close() -> None:
+            self._device_dialogs.pop(key, None)
+            try:
+                window.destroy()
+            except Exception:
+                pass
+            self._refresh_devices_page(force=True)
+
+        self._button(footer, "Close", close, "primary").pack(side="right")
+        window.protocol("WM_DELETE_WINDOW", close)
+        window.update_idletasks()
+        width = max(600, min(760, window.winfo_reqwidth()))
+        height = max(430, min(720, window.winfo_reqheight()))
+        x = self.root.winfo_rootx() + max(0, (self.root.winfo_width() - width) // 2)
+        y = self.root.winfo_rooty() + max(0, (self.root.winfo_height() - height) // 2)
+        window.geometry(f"{width}x{height}+{x}+{y}")
+        window.focus_force()
+
+    def _device_info_row(
+        self, parent: tk.Widget, label: str, value: str
+    ) -> None:
+        row = tk.Frame(parent, bg=CARD)
+        row.pack(fill="x", pady=1)
+        tk.Label(
+            row,
+            text=label,
+            bg=CARD,
+            fg=MUTED,
+            font=(FONT, 8),
+            width=15,
+            anchor="w",
+        ).pack(side="left")
+        tk.Label(
+            row,
+            text=value,
+            bg=CARD,
+            fg=TEXT,
+            font=(FONT, 8),
+            anchor="w",
+            justify="left",
+            wraplength=480,
+        ).pack(side="left", fill="x", expand=True)
+
+    def _device_keyboard_adjust(self, parent: tk.Widget) -> None:
+        info = self.keyboard.info
+        status = self.keyboard.status()
+        outer, card = self._card(parent, fill="x", pady=(0, 10))
+        self._card_title(card, "Keyboard details")
+        self._device_info_row(card, "Model", info.model_name or "Unknown")
+        self._device_info_row(card, "Layout", info.type_label)
+        self._device_info_row(card, "Channel", info.channel)
+        self._device_info_row(card, "Engine", str(status.get("mode", "none")))
+        self._device_info_row(card, "Model ID", info.model_id_hex)
+        row = tk.Frame(card, bg=CARD)
+        row.pack(fill="x", pady=(9, 0))
+        self._button(
+            row,
+            "Open Effects",
+            lambda: self._focus_main_page("effects"),
+            "primary",
+        ).pack(side="left")
+        self._button(
+            row,
+            "Keyboard setup",
+            lambda: self._focus_main_page("settings"),
+            "secondary",
+        ).pack(side="left", padx=(6, 0))
+
+    def _device_controller_adjust(
+        self, parent: tk.Widget, device: dict[str, Any]
+    ) -> None:
+        outer, card = self._card(parent, fill="x", pady=(0, 10))
+        self._card_title(
+            card,
+            "Controller adjustment",
+            "The lightbar follows the current frame. 3-zone effects are averaged "
+            "to one colour for the single bar.",
+        )
+        variable = tk.BooleanVar(value=bool(self.settings.direct_rgb_sync))
+        self._check(
+            card,
+            "Sync the current colour to this controller",
+            variable,
+            lambda: self._set_controller_sync(bool(variable.get())),
+        ).pack(fill="x")
+        tk.Label(
+            card,
+            text="Per-controller brightness",
+            bg=CARD,
+            fg=MUTED,
+            font=(FONT, 9),
+        ).pack(anchor="w", pady=(10, 0))
+        slider = LabeledSlider(
+            card,
+            "Brightness",
+            0,
+            100,
+            int(getattr(self.settings, "direct_rgb_brightness", 100)),
+            self._on_controller_brightness,
+            suffix="%",
+            label_width=10,
+        )
+        slider.pack(fill="x", pady=(1, 6))
+        row = tk.Frame(card, bg=CARD)
+        row.pack(fill="x", pady=(2, 0))
+        self._button(row, "Test red", self._test_direct_rgb, "secondary").pack(
+            side="left"
+        )
+        self._button(row, "Rescan", self._rescan_devices, "ghost").pack(
+            side="left", padx=(6, 0)
+        )
+        tk.Label(
+            card,
+            text=(
+                "Brightness is applied only to this output path. Games may also "
+                "write to the lightbar; the last app to send a colour wins."
+            ),
+            bg=CARD,
+            fg=DIM,
+            font=(FONT, 8),
+            justify="left",
+            anchor="w",
+            wraplength=560,
+        ).pack(fill="x", pady=(8, 0))
+
+    def _device_openrgb_adjust(
+        self, parent: tk.Widget, device: dict[str, Any]
+    ) -> None:
+        outer, card = self._card(parent, fill="x", pady=(0, 10))
+        self._card_title(
+            card,
+            "OpenRGB device adjustment",
+            "Each OpenRGB device can be paused independently. The OpenRGB server "
+            "is shared by every device in this section.",
+        )
+        variable = tk.BooleanVar(value=bool(device.get("enabled", True)))
+        self._check(
+            card,
+            f"Send {APP_NAME} colours to this device",
+            variable,
+            lambda: self._set_openrgb_device_enabled(device, bool(variable.get())),
+        ).pack(fill="x")
+        status = self.rgb_sync.status()
+        self._device_info_row(card, "Server", f"{status.get('host')}:{status.get('port')}")
+        self._device_info_row(card, "State", str(status.get("detail", "")))
+        self._device_info_row(
+            card, "Device ID", str(device.get("openrgb_identifier", ""))
+        )
+        row = tk.Frame(card, bg=CARD)
+        row.pack(fill="x", pady=(9, 0))
+        self._button(
+            row,
+            "Test OpenRGB server",
+            lambda: self._test_openrgb_async(
+                self.settings.openrgb_host, self.settings.openrgb_port
+            ),
+            "secondary",
+        ).pack(side="left")
+        self._button(
+            row, "Open OpenRGB setup", self._open_openrgb_setup, "ghost"
+        ).pack(side="left", padx=(6, 0))
+
+    def _device_bluetooth_adjust(
+        self, parent: tk.Widget, device: dict[str, Any]
+    ) -> None:
+        outer, card = self._card(parent, fill="x", pady=(0, 10))
+        self._card_title(
+            card,
+            "Bluetooth strip adjustment",
+            "The strip is whole-strip RGB, so a three-zone frame is averaged "
+            "before it is sent.",
+        )
+        variable = tk.BooleanVar(value=bool(self.settings.ble_strip_sync))
+        self._check(
+            card,
+            "Sync the current colour to this strip",
+            variable,
+            lambda: self._set_ble_sync(bool(variable.get())),
+        ).pack(fill="x")
+        self._device_info_row(card, "Address", self.settings.ble_strip_address or "-")
+        self._device_info_row(
+            card,
+            "Protocol",
+            ble_protocol_label(self.settings.ble_strip_protocol),
+        )
+        status = self.ble_sync.status()
+        self._device_info_row(card, "State", str(status.get("detail", "")))
+        row = tk.Frame(card, bg=CARD)
+        row.pack(fill="x", pady=(9, 0))
+        self._button(row, "Test red", self._test_ble_colour, "secondary").pack(
+            side="left"
+        )
+        self._button(row, "Change strip", self._open_ble_setup, "ghost").pack(
+            side="left", padx=(6, 0)
+        )
+
+    def _device_generic_adjust(
+        self, parent: tk.Widget, device: dict[str, Any]
+    ) -> None:
+        outer, card = self._card(parent, fill="x", pady=(0, 10))
+        self._card_title(
+            card,
+            "Windows-detected device",
+            f"Windows reports this device and its driver, but {APP_NAME} does "
+            "not have a direct lighting protocol for it. OpenRGB or the vendor "
+            "app is the control path.",
+        )
+        self._device_info_row(card, "Type", str(device.get("type_label", "")))
+        self._device_info_row(card, "Source", str(device.get("source", "")))
+        self._device_info_row(
+            card, "Manufacturer", str(device.get("manufacturer", "")) or "-"
+        )
+        self._device_info_row(
+            card, "Hardware ID", str(device.get("device_id", "")) or "-"
+        )
+        self._device_info_row(
+            card, "Driver", str(device.get("service", "")) or "-"
+        )
+        self._device_info_row(
+            card, "Control", str(device.get("control", "OpenRGB or vendor app"))
+        )
+        row = tk.Frame(card, bg=CARD)
+        row.pack(fill="x", pady=(9, 0))
+        self._button(
+            row, "Open OpenRGB setup", self._open_openrgb_setup, "secondary"
+        ).pack(side="left")
+        self._button(
+            row,
+            "Copy hardware ID",
+            lambda d=device: self._copy_device_id(d),
+            "ghost",
+        ).pack(side="left", padx=(6, 0))
+        self._button(
+            row, "Open Device Manager", self._open_device_manager, "ghost"
+        ).pack(side="left", padx=(6, 0))
+
+    # ------------------------------------------------------------------
+    # Device actions
+    # ------------------------------------------------------------------
+    def _focus_main_page(self, name: str) -> None:
+        try:
+            self.root.deiconify()
+            self.root.lift()
+            self.root.focus_force()
+        except Exception:
+            pass
+        self.show_page(name)
+
+    def _rescan_devices(self) -> None:
+        self.device_discovery.refresh()
+        self.direct_rgb_sync.refresh()
+        if self.settings.openrgb_sync:
+            rgb = self.rgb_sync.status()
+            if str(rgb.get("state")) in {"error", "unavailable"}:
+                self.rgb_sync.reconnect()
+        self._devices_signature_cache = None
+        self._refresh_devices_page(force=True)
+        self._set_status("Rescanning Windows and RGB devices...", WARNING)
+        self.root.after(1200, lambda: self._refresh_devices_page(force=True))
+
+    def _set_controller_sync(self, enabled: bool) -> None:
+        try:
+            self.direct_rgb_var.set(bool(enabled))
+        except Exception:
+            self.settings.direct_rgb_sync = bool(enabled)
+        self._on_direct_rgb_toggle()
+        self._devices_signature_cache = None
+        self._refresh_devices_page(force=True)
+
+    def _on_controller_brightness(self, value: int) -> None:
+        self.settings.direct_rgb_brightness = max(0, min(100, int(value)))
+        self.direct_rgb_sync.repaint()
+        self._schedule_save()
+
+    def _set_openrgb_device_enabled(
+        self, device: dict[str, Any], enabled: bool
+    ) -> None:
+        identifier = str(device.get("openrgb_identifier", ""))
+        if not identifier:
+            return
+        disabled = list(self.settings.openrgb_disabled_devices)
+        if enabled:
+            disabled = [item for item in disabled if item != identifier]
+        elif identifier not in disabled:
+            disabled.append(identifier)
+        self.settings.openrgb_disabled_devices = disabled
+        self.settings.normalise()
+        self.rgb_sync.refresh()
+        self._schedule_save()
+        self._devices_signature_cache = None
+        self._refresh_devices_page(force=True)
+
+    def _toggle_openrgb_device(self, device: dict[str, Any]) -> None:
+        self._set_openrgb_device_enabled(
+            device, not bool(device.get("enabled", True))
+        )
+
+    def _set_ble_sync(self, enabled: bool) -> None:
+        try:
+            self.ble_strip_var.set(bool(enabled))
+        except Exception:
+            self.settings.ble_strip_sync = bool(enabled)
+        self._on_ble_toggle()
+        self._devices_signature_cache = None
+        self._refresh_devices_page(force=True)
+
+    def _scroll_settings_to(self, widget: tk.Widget | None) -> None:
+        self._focus_main_page("settings")
+
+        def scroll() -> None:
+            if widget is None or not hasattr(self, "settings_scroll"):
+                return
+            try:
+                canvas = self.settings_scroll.canvas
+                inner = self.settings_scroll.inner
+                canvas.update_idletasks()
+                total = max(1, inner.winfo_height())
+                target = max(0, widget.winfo_y() - 18)
+                canvas.yview_moveto(max(0.0, min(1.0, target / total)))
+            except Exception:
+                log.debug("Could not scroll to the settings card", exc_info=True)
+
+        self.root.after(80, scroll)
+
+    def _open_openrgb_setup(self) -> None:
+        self._scroll_settings_to(getattr(self, "openrgb_settings_card", None))
+        self._set_status("OpenRGB setup is in Settings", ACCENT)
+
+    def _open_ble_setup(self) -> None:
+        self._scroll_settings_to(getattr(self, "ble_settings_card", None))
+        self.root.after(350, self._scan_ble_devices)
+
+    def _copy_device_id(self, device: dict[str, Any]) -> None:
+        value = str(device.get("device_id", ""))
+        if not value:
+            return
+        try:
+            self.root.clipboard_clear()
+            self.root.clipboard_append(value)
+            self._set_status("Hardware ID copied", SUCCESS)
+        except Exception:
+            log.debug("Could not copy hardware ID", exc_info=True)
+
+    def _open_device_manager(self) -> None:
+        try:
+            subprocess.Popen(["mmc.exe", "devmgmt.msc"])
+        except Exception as exc:
+            messagebox.showwarning(
+                "Device Manager",
+                f"Could not open Device Manager:\n\n{exc}",
+                parent=self.root,
+            )
+
+    # ------------------------------------------------------------------
     # Settings page
     # ------------------------------------------------------------------
     def _build_settings_page(self) -> None:
@@ -2341,6 +4244,7 @@ class RGBApp:
         )
         scroll = ScrollFrame(page, bg=BG)
         scroll.pack(fill="both", expand=True, padx=22, pady=(0, 16))
+        self.settings_scroll = scroll
         inner = scroll.inner
 
         startup_outer, startup = self._card(inner, fill="x", pady=(0, 10))
@@ -2382,7 +4286,7 @@ class RGBApp:
         self._card_title(
             layout_card,
             "Device setup",
-            "LapRGB detects the laptop keyboard automatically. You can override the "
+            f"{APP_NAME} detects the laptop keyboard automatically. You can override the "
             "lighting layout if you want a different look or want 3-zone colours on "
             "OpenRGB devices.",
         )
@@ -2425,7 +4329,7 @@ class RGBApp:
         tk.Label(
             layout_card,
             text=(
-                "Restart LapRGB after changing this setting. A single-zone laptop "
+                f"Restart {APP_NAME} after changing this setting. A single-zone laptop "
                 "can still use the 3-zone layout: the keyboard shows the averaged "
                 "colour, while OpenRGB devices can receive the separate zone colours."
             ),
@@ -2538,6 +4442,7 @@ class RGBApp:
         )
 
         sync_outer, sync = self._card(inner, fill="x", pady=(0, 10))
+        self.openrgb_settings_card = sync_outer
         self._card_title(
             sync,
             "Other RGB devices (OpenRGB)",
@@ -2639,8 +4544,194 @@ class RGBApp:
                 "then turn this on. Auto mirrors one colour in single-zone layout "
                 "and splits the current left/centre/right colours across each "
                 "OpenRGB device in 3-zone layout. Use Single colour if a device "
-                "looks wrong; LED order varies between models. It reconnects "
-                "automatically and never blocks lighting."
+                "looks wrong; LED order varies between models. A failed connection "
+                "is not retried automatically; use Save & test after starting "
+                "OpenRGB. It never blocks lighting."
+            ),
+            bg=CARD,
+            fg=DIM,
+            font=(FONT, 8),
+            justify="left",
+            anchor="w",
+            wraplength=720,
+        ).pack(fill="x", pady=(4, 0))
+
+        direct_outer, direct = self._card(inner, fill="x", pady=(0, 10))
+        self._card_title(
+            direct,
+            "Controller lightbar (direct)",
+            "Detect a Sony DualShock 4 over USB or Bluetooth and mirror the "
+            "keyboard's current colour to its lightbar directly. This path does "
+            "not need OpenRGB or the OpenRGB SDK server.",
+        )
+        self.direct_rgb_var = tk.BooleanVar(value=self.settings.direct_rgb_sync)
+        self._check(
+            direct,
+            "Sync the controller lightbar with the keyboard",
+            self.direct_rgb_var,
+            self._on_direct_rgb_toggle,
+        ).pack(fill="x")
+        direct_row = tk.Frame(direct, bg=CARD)
+        direct_row.pack(fill="x", pady=(6, 0))
+        self._button(
+            direct_row, "Test red", self._test_direct_rgb, "secondary"
+        ).pack(side="left")
+        self._button(
+            direct_row, "Rescan", self._rescan_direct_rgb, "ghost"
+        ).pack(side="left", padx=(6, 0))
+        self.direct_rgb_status_label = tk.Label(
+            direct,
+            text=(
+                "Looking for a DualShock 4 controller…"
+                if self.settings.direct_rgb_sync
+                else "Controller lightbar sync is off."
+            ),
+            bg=CARD,
+            fg=MUTED,
+            font=(FONT, 8),
+            justify="left",
+            anchor="w",
+            wraplength=720,
+        )
+        self.direct_rgb_status_label.pack(fill="x", pady=(7, 0))
+        tk.Label(
+            direct,
+            text=(
+                "DualShock 4 is supported directly today over both USB and "
+                "Bluetooth. Other controllers and RGB devices are still handled "
+                "through OpenRGB above. 3-zone effects are averaged for the "
+                "single lightbar. Games may also write to the lightbar; the last "
+                "app to send a colour wins."
+            ),
+            bg=CARD,
+            fg=DIM,
+            font=(FONT, 8),
+            justify="left",
+            anchor="w",
+            wraplength=720,
+        ).pack(fill="x", pady=(4, 0))
+
+        tray_outer, tray_card = self._card(inner, fill="x", pady=(0, 10))
+        self._card_title(
+            tray_card,
+            "System tray menu",
+            "Choose which effects appear when you right-click the tray icon. "
+            "The tray stays compact while the full Effects page keeps every effect.",
+        )
+        self.tray_effects_summary = tk.Label(
+            tray_card,
+            text="",
+            bg=CARD,
+            fg=MUTED,
+            font=(FONT, 8),
+            justify="left",
+            anchor="w",
+            wraplength=720,
+        )
+        self.tray_effects_summary.pack(fill="x", pady=(0, 6))
+        self._button(
+            tray_card,
+            "Choose tray effects…",
+            self._open_tray_effects_dialog,
+            "secondary",
+        ).pack(anchor="w")
+        self._refresh_tray_effects_summary()
+
+        ble_outer, ble = self._card(inner, fill="x", pady=(0, 10))
+        self.ble_settings_card = ble_outer
+        self._card_title(
+            ble,
+            "Bluetooth LED strip",
+            "Mirror the keyboard's current colour to a whole-strip Bluetooth "
+            "controller. Scan, choose the device, then turn sync on.",
+        )
+        self.ble_strip_var = tk.BooleanVar(value=self.settings.ble_strip_sync)
+        self._check(
+            ble,
+            "Sync colour to a Bluetooth LED strip",
+            self.ble_strip_var,
+            self._on_ble_toggle,
+        ).pack(fill="x")
+
+        saved_address = self.settings.ble_strip_address.strip()
+        saved_name = self.settings.ble_strip_name.strip() or "Saved strip"
+        saved_label = (
+            f"{saved_name} — {saved_address} (saved)" if saved_address else ""
+        )
+        if saved_address:
+            self._ble_device_map[saved_label] = saved_address
+            self._ble_device_names[saved_address] = self.settings.ble_strip_name.strip()
+        scan_row = tk.Frame(ble, bg=CARD)
+        scan_row.pack(fill="x", pady=(6, 0))
+        self._button(
+            scan_row, "Scan", self._scan_ble_devices, "secondary"
+        ).pack(side="left")
+        self.ble_device_var = tk.StringVar(
+            value=saved_label or "Scan for a nearby Bluetooth strip"
+        )
+        self.ble_device_combo = self._combo(
+            scan_row,
+            [saved_label] if saved_label else ["Scan for a nearby Bluetooth strip"],
+            self.ble_device_var,
+            self._on_ble_device_selected,
+            width=36,
+        )
+        self.ble_device_combo.pack(side="left", fill="x", expand=True, padx=(7, 0))
+
+        ble_mode_row = tk.Frame(ble, bg=CARD)
+        ble_mode_row.pack(fill="x", pady=(6, 0))
+        tk.Label(
+            ble_mode_row, text="Protocol", bg=CARD, fg=MUTED, font=(FONT, 9)
+        ).pack(side="left")
+        self._ble_protocol_map = {
+            "Auto detect": "auto",
+            "Triones / Happy Lighting": BLE_TRIONES,
+            "ELK-BLEDOM / Lotus Lantern": BLE_ELK,
+        }
+        self.ble_protocol_var = tk.StringVar()
+        for label, key in self._ble_protocol_map.items():
+            if key == self.settings.ble_strip_protocol:
+                self.ble_protocol_var.set(label)
+                break
+        else:
+            self.ble_protocol_var.set("Auto detect")
+        self._combo(
+            ble_mode_row,
+            list(self._ble_protocol_map.keys()),
+            self.ble_protocol_var,
+            self._on_ble_protocol_changed,
+            width=24,
+        ).pack(side="left", fill="x", expand=True, padx=(7, 0))
+        self._button(
+            ble_mode_row, "Save & connect", self._apply_ble_settings, "secondary"
+        ).pack(side="left", padx=(6, 0))
+        self._button(
+            ble_mode_row, "Test red", self._test_ble_colour, "ghost"
+        ).pack(side="left", padx=(6, 0))
+
+        self.ble_status_label = tk.Label(
+            ble,
+            text=(
+                "Bluetooth strip sync is off."
+                if not self.settings.ble_strip_sync
+                else "Waiting for the Bluetooth strip…"
+            ),
+            bg=CARD,
+            fg=MUTED,
+            font=(FONT, 8),
+            justify="left",
+            anchor="w",
+            wraplength=720,
+        )
+        self.ble_status_label.pack(fill="x", pady=(7, 0))
+        tk.Label(
+            ble,
+            text=(
+                "Scan while the phone app is disconnected. Auto detect uses the "
+                "GATT profile (FFD5 = Triones, FFF0 = ELK/Lotus). The strip is "
+                "one colour zone, so 3-zone effects are averaged before sending. "
+                "If no Bluetooth device appears, the controller may be a Wi-Fi / "
+                "Smart Life model instead; in that case this card cannot control it."
             ),
             bg=CARD,
             fg=DIM,
@@ -2865,11 +4956,11 @@ class RGBApp:
         detected = self.keyboard.info.type_label
         messagebox.showinfo(
             "Keyboard layout saved",
-            "LapRGB will use this layout after it restarts.\n\n"
+            f"{APP_NAME} will use this layout after it restarts.\n\n"
             f"Saved preference: {self.layout_var.get()}\n"
             f"Current layout: {active}\n"
             f"Detected keyboard: {detected}\n\n"
-            "Close LapRGB from the tray and open it again to apply the change.",
+            f"Close {APP_NAME} from the tray and open it again to apply the change.",
             parent=self.root,
         )
         self._set_status("Layout saved — restart to apply", WARNING)
@@ -2902,6 +4993,27 @@ class RGBApp:
 
     def _on_openrgb_toggle(self) -> None:
         enabled = bool(self.openrgb_var.get())
+        if enabled and not openrgb_package_available():
+            self.openrgb_var.set(False)
+            self.settings.openrgb_sync = False
+            self._schedule_save()
+            try:
+                self.openrgb_status_label.configure(
+                    text=(
+                        "OpenRGB support is not included in this build. "
+                        "Install openrgb-python to use it."
+                    ),
+                    fg=DANGER,
+                )
+            except Exception:
+                pass
+            messagebox.showwarning(
+                "OpenRGB not available",
+                "This build does not include the OpenRGB client library, so "
+                "sync cannot be enabled.\n\nInstall openrgb-python and restart.",
+                parent=self.root,
+            )
+            return
         self.settings.openrgb_sync = enabled
         self._schedule_save()
         if enabled:
@@ -2909,12 +5021,20 @@ class RGBApp:
             self.rgb_sync.reconnect()
             self.effects.refresh()
             self._set_status("OpenRGB sync on", ACCENT)
+            # Make one explicit connection test.  On failure the checkbox is
+            # turned back off, so a missing OpenRGB install cannot produce a
+            # reconnect loop in the background.
+            self._test_openrgb_async(
+                self.settings.openrgb_host,
+                self.settings.openrgb_port,
+                disable_on_failure=True,
+            )
         else:
             self._set_status("OpenRGB sync off", MUTED)
         try:
             if enabled:
                 self.openrgb_status_label.configure(
-                    text="Waiting for the OpenRGB bridge…", fg=WARNING
+                    text="Testing the OpenRGB connection…", fg=WARNING
                 )
             else:
                 self.openrgb_status_label.configure(
@@ -2928,7 +5048,278 @@ class RGBApp:
         self.settings.openrgb_zone_mode = mode
         self._schedule_save()
         self.effects.refresh()
-        self._set_status("OpenRGB colour layout updated", ACCENT)
+        # This is a saved preference, not an OpenRGB/library update.  Do not
+        # put a transient blue message in the header for it.
+
+    # ------------------------------------------------------------------
+    # Direct controller lightbar
+    # ------------------------------------------------------------------
+    def _on_direct_rgb_toggle(self) -> None:
+        enabled = bool(self.direct_rgb_var.get())
+        status = self.direct_rgb_sync.status()
+        if enabled and not status.get("available"):
+            self.direct_rgb_var.set(False)
+            self.settings.direct_rgb_sync = False
+            self._schedule_save()
+            self._set_direct_status(
+                "Direct controller support is not included in this build.", DANGER
+            )
+            messagebox.showwarning(
+                "Controller support",
+                "This build does not include the HID controller library, so the "
+                "lightbar cannot be controlled directly.",
+                parent=self.root,
+            )
+            return
+        self.settings.direct_rgb_sync = enabled
+        self._schedule_save()
+        if enabled:
+            self.direct_rgb_sync.start()
+            self.direct_rgb_sync.refresh()
+            self._set_direct_status("Looking for a DualShock 4 controller…", WARNING)
+        else:
+            self.direct_rgb_sync.stop()
+            self._set_direct_status("Controller lightbar sync is off.", MUTED)
+
+    def _set_direct_status(self, text: str, color: str = MUTED) -> None:
+        try:
+            self.direct_rgb_status_label.configure(text=text, fg=color)
+        except Exception:
+            pass
+
+    def _update_direct_status(self) -> None:
+        try:
+            sync = self.direct_rgb_sync.status()
+            state = str(sync.get("state", "idle"))
+            detail = str(sync.get("detail", "Waiting for a controller…"))
+            if not sync.get("enabled"):
+                self._set_direct_status("Controller lightbar sync is off.", MUTED)
+            elif state == "syncing":
+                self._set_direct_status(detail, SUCCESS)
+            elif state in {"error", "unavailable"}:
+                self._set_direct_status(detail, DANGER)
+            elif state == "no_device":
+                self._set_direct_status(detail, MUTED)
+            else:
+                self._set_direct_status(detail, WARNING)
+        except Exception:
+            pass
+
+    def _test_direct_rgb(self) -> None:
+        if not self.settings.direct_rgb_sync:
+            self._set_direct_status(
+                "Turn on controller lightbar sync before testing.", WARNING
+            )
+            return
+        if self.direct_rgb_sync.flash((255, 0, 0), 1.5):
+            self._set_direct_status("Sending red to the controller lightbar…", SUCCESS)
+        else:
+            self.direct_rgb_sync.refresh()
+            self._set_direct_status(
+                "No compatible controller detected yet. Connect a DualShock 4 "
+                "over USB or Bluetooth, then press Rescan.",
+                WARNING,
+            )
+
+    def _rescan_direct_rgb(self) -> None:
+        if not self.settings.direct_rgb_sync:
+            self._set_direct_status("Controller lightbar sync is off.", MUTED)
+            return
+        self.direct_rgb_sync.refresh()
+        self._set_direct_status("Scanning for a compatible Sony controller…", WARNING)
+
+    # ------------------------------------------------------------------
+    # Tray effect chooser
+    # ------------------------------------------------------------------
+    def _tray_effect_ids(self) -> list[str]:
+        return list(self.settings.tray_effects)
+
+    def _all_tray_effects(self) -> list[dict]:
+        effects = list(EFFECTS)
+        if ZONE_EDITION:
+            effects += list(ZONE_EFFECTS)
+        return effects
+
+    def _refresh_tray_effects_summary(self) -> None:
+        try:
+            chosen = [
+                effect
+                for effect in self._all_tray_effects()
+                if effect["id"] in self.settings.tray_effects
+            ]
+            if not chosen:
+                text = (
+                    "No effect shortcuts selected. The tray Effects submenu will "
+                    "show a disabled placeholder."
+                )
+            else:
+                labels = [str(effect.get("label", effect["id"])) for effect in chosen]
+                preview = ", ".join(labels[:5])
+                if len(labels) > 5:
+                    preview += f" +{len(labels) - 5} more"
+                text = f"{len(chosen)} shortcuts: {preview}"
+            self.tray_effects_summary.configure(text=text)
+        except Exception:
+            pass
+
+    def _open_tray_effects_dialog(self) -> None:
+        if self._tray_effects_window is not None:
+            try:
+                self._tray_effects_window.deiconify()
+                self._tray_effects_window.lift()
+                self._tray_effects_window.focus_force()
+            except Exception:
+                pass
+            return
+        window = tk.Toplevel(self.root)
+        self._tray_effects_window = window
+        window.title(f"{APP_NAME} — Tray effects")
+        window.configure(bg=BG)
+        window.resizable(True, True)
+        window.transient(self.root)
+        body = tk.Frame(window, bg=BG)
+        body.pack(fill="both", expand=True, padx=22, pady=16)
+        tk.Label(
+            body,
+            text="Tray effects",
+            bg=BG,
+            fg=TEXT,
+            font=(FONT_SEMI, 16),
+            anchor="w",
+        ).pack(fill="x")
+        tk.Label(
+            body,
+            text=(
+                "Pick the quick effects shown in the tray icon's right-click "
+                "menu. Changes apply immediately. Your full Effects page is not "
+                "changed."
+            ),
+            bg=BG,
+            fg=MUTED,
+            font=(FONT, 9),
+            justify="left",
+            anchor="w",
+            wraplength=680,
+        ).pack(fill="x", pady=(2, 12))
+
+        grid = tk.Frame(body, bg=BG)
+        grid.pack(fill="both", expand=True)
+        effects = self._all_tray_effects()
+        rows = max(1, (len(effects) + 2) // 3)
+        for column in range(3):
+            grid.grid_columnconfigure(column, weight=1)
+        self._tray_effect_vars = {}
+        for index, effect in enumerate(effects):
+            effect_id = str(effect["id"])
+            variable = tk.BooleanVar(value=effect_id in self.settings.tray_effects)
+            self._tray_effect_vars[effect_id] = variable
+            label = f"{effect_icon(effect_id)}  {effect.get('label', effect_id)}".strip()
+            check = ToggleCheck(
+                grid,
+                label,
+                variable,
+                command=lambda: self._commit_tray_effects(),
+                bg=BG,
+                fg=TEXT,
+            )
+            check.grid(
+                row=index % rows,
+                column=index // rows,
+                sticky="w",
+                padx=(0, 18),
+                pady=2,
+            )
+
+        buttons = tk.Frame(body, bg=BG)
+        buttons.pack(fill="x", pady=(14, 0))
+        self._button(
+            buttons, "Select all", lambda: self._set_all_tray_effects(True), "secondary"
+        ).pack(side="left")
+        self._button(
+            buttons, "Reset defaults", self._reset_tray_effects, "secondary"
+        ).pack(side="left", padx=(6, 0))
+        self._button(buttons, "Close", lambda: self._close_tray_effects_dialog(), "primary").pack(
+            side="right"
+        )
+
+        def close() -> None:
+            self._close_tray_effects_dialog()
+
+        window.protocol("WM_DELETE_WINDOW", close)
+        window.update_idletasks()
+        width = max(700, min(820, window.winfo_reqwidth()))
+        height = max(420, min(650, window.winfo_reqheight()))
+        x = self.root.winfo_rootx() + max(0, (self.root.winfo_width() - width) // 2)
+        y = self.root.winfo_rooty() + max(0, (self.root.winfo_height() - height) // 2)
+        window.geometry(f"{width}x{height}+{x}+{y}")
+        window.focus_force()
+
+    def _close_tray_effects_dialog(self) -> None:
+        window = self._tray_effects_window
+        self._tray_effects_window = None
+        self._tray_effect_vars = {}
+        if window is not None:
+            try:
+                window.destroy()
+            except Exception:
+                pass
+        self._refresh_tray_effects_summary()
+        try:
+            self.tray.refresh_menu()
+        except Exception:
+            pass
+
+    def _set_all_tray_effects(self, selected: bool) -> None:
+        for variable in self._tray_effect_vars.values():
+            variable.set(selected)
+        self._commit_tray_effects()
+
+    def _reset_tray_effects(self) -> None:
+        defaults = set(DEFAULT_TRAY_EFFECTS)
+        for effect_id, variable in self._tray_effect_vars.items():
+            variable.set(effect_id in defaults)
+        self._commit_tray_effects()
+
+    def _commit_tray_effects(self) -> None:
+        visible = {str(effect["id"]) for effect in self._all_tray_effects()}
+        selected: list[str] = []
+        for effect in list(EFFECTS) + list(ZONE_EFFECTS):
+            effect_id = str(effect["id"])
+            if effect_id in visible:
+                variable = self._tray_effect_vars.get(effect_id)
+                if variable is not None and bool(variable.get()):
+                    selected.append(effect_id)
+            elif effect_id in self.settings.tray_effects:
+                # Preserve hidden 3-zone choices while a single-zone layout is active.
+                selected.append(effect_id)
+        self.settings.tray_effects = selected
+        self._schedule_save()
+        self._refresh_tray_effects_summary()
+        try:
+            self.tray.refresh_menu()
+        except Exception:
+            pass
+
+    def _test_openrgb_async(
+        self,
+        host: str,
+        port: int,
+        *,
+        disable_on_failure: bool = False,
+    ) -> None:
+        if getattr(self, "_openrgb_testing", False):
+            return
+        self._openrgb_testing = True
+
+        def work() -> None:
+            ok, detail = test_openrgb_connection(host, port)
+            self._ui_queue.put(
+                lambda: self._openrgb_test_done(
+                    ok, detail, host, port, disable_on_failure
+                )
+            )
+
+        threading.Thread(target=work, name="OpenRGB-Test", daemon=True).start()
 
     def _apply_openrgb_settings(self) -> None:
         host = self.openrgb_host_var.get().strip() or "127.0.0.1"
@@ -2952,32 +5343,304 @@ class RGBApp:
         self.openrgb_status_label.configure(
             text=f"Testing {host}:{port}…", fg=WARNING
         )
-        if getattr(self, "_openrgb_testing", False):
-            return
-        self._openrgb_testing = True
-
-        def work() -> None:
-            ok, detail = test_openrgb_connection(host, port)
-            self._ui_queue.put(
-                lambda: self._openrgb_test_done(ok, detail, host, port)
-            )
-
-        threading.Thread(target=work, name="OpenRGB-Test", daemon=True).start()
+        self._test_openrgb_async(host, port)
 
     def _openrgb_test_done(
-        self, ok: bool, detail: str, host: str, port: int
+        self,
+        ok: bool,
+        detail: str,
+        host: str,
+        port: int,
+        disable_on_failure: bool = False,
     ) -> None:
         self._openrgb_testing = False
+        disable = bool(disable_on_failure and not ok and self.settings.openrgb_sync)
+        if disable:
+            self.openrgb_var.set(False)
+            self.settings.openrgb_sync = False
+            self._schedule_save()
         try:
             self.openrgb_status_label.configure(
-                text=detail, fg=SUCCESS if ok else WARNING
+                text=detail, fg=SUCCESS if ok else (DANGER if disable else WARNING)
             )
         except Exception:
             pass
         if ok and self.settings.openrgb_sync:
             self.rgb_sync.reconnect()
             self.effects.refresh()
+        elif disable:
+            self._set_status("OpenRGB not available", WARNING)
+            try:
+                if not self._closing:
+                    messagebox.showwarning(
+                        "OpenRGB not available",
+                        f"{detail}\n\nOpenRGB sync has been turned off and will "
+                        "not retry in the background. Start OpenRGB, enable its "
+                        "SDK server, then turn sync on again.",
+                        parent=self.root,
+                    )
+            except Exception:
+                pass
         log.info("OpenRGB test %s:%s -> %s (%s)", host, port, ok, detail)
+
+    # ------------------------------------------------------------------
+    # Bluetooth LED strip
+    # ------------------------------------------------------------------
+    def _ble_selected_address(self) -> str:
+        label = self.ble_device_var.get().strip()
+        return self._ble_device_map.get(label, "").strip()
+
+    def _ble_selected_protocol(self) -> str:
+        return self._ble_protocol_map.get(self.ble_protocol_var.get(), "auto")
+
+    def _on_ble_toggle(self) -> None:
+        enabled = bool(self.ble_strip_var.get())
+        self.settings.ble_strip_sync = enabled
+        self._schedule_save()
+        self.ble_sync.start()
+        try:
+            if enabled:
+                if not self.settings.ble_strip_address:
+                    self.ble_status_label.configure(
+                        text="Scan and choose a Bluetooth strip first.", fg=WARNING
+                    )
+                else:
+                    self.ble_sync.reconnect()
+                    self.ble_status_label.configure(
+                        text="Connecting to the Bluetooth strip…", fg=WARNING
+                    )
+                self.effects.refresh()
+                self._set_status("Bluetooth strip sync on", ACCENT)
+            else:
+                self.ble_status_label.configure(
+                    text="Bluetooth strip sync is off.", fg=MUTED
+                )
+                self._set_status("Bluetooth strip sync off", MUTED)
+        except Exception:
+            log.exception("Could not update Bluetooth strip toggle")
+
+    def _on_ble_device_selected(self) -> None:
+        if not self._ble_selected_address():
+            return
+        protocol = self._ble_selected_protocol()
+        detail = (
+            "Auto detect will identify the protocol after connecting."
+            if protocol == "auto"
+            else f"Protocol set to {ble_protocol_label(protocol)}."
+        )
+        try:
+            self.ble_status_label.configure(
+                text=f"{self.ble_device_var.get()}. {detail} Click Save & connect.",
+                fg=MUTED,
+            )
+        except Exception:
+            pass
+
+    def _on_ble_protocol_changed(self) -> None:
+        try:
+            self.ble_status_label.configure(
+                text="Click Save & connect to apply the protocol change.", fg=MUTED
+            )
+        except Exception:
+            pass
+
+    def _apply_ble_settings(self) -> None:
+        address = self._ble_selected_address()
+        if not address:
+            messagebox.showwarning(
+                "Bluetooth LED strip",
+                "Scan for a strip and choose it from the list first.",
+                parent=self.root,
+            )
+            return
+        protocol = self._ble_selected_protocol()
+        name = self._ble_device_names.get(address, "").strip()
+        self.settings.ble_strip_address = address
+        self.settings.ble_strip_name = name
+        self.settings.ble_strip_protocol = protocol
+        # Clicking Save & connect is an explicit request to start syncing.
+        self.settings.ble_strip_sync = True
+        self.ble_strip_var.set(True)
+        self._schedule_save()
+        self.ble_sync.start()
+        self.ble_sync.reconnect()
+        self.effects.refresh()
+        try:
+            self.ble_status_label.configure(
+                text=f"Connecting to {name or address}…", fg=WARNING
+            )
+        except Exception:
+            pass
+        self._set_status("Bluetooth strip connecting", ACCENT)
+        log.info(
+            "Bluetooth strip settings: address=%s protocol=%s name=%s",
+            address,
+            protocol,
+            name,
+        )
+
+    def _scan_ble_devices(self) -> None:
+        if self._ble_scanning:
+            return
+        if not ble_available():
+            messagebox.showwarning(
+                "Bluetooth support",
+                "The BLE library is not included in this build.\n\n"
+                "Install it with:\n"
+                "python -m pip install -r requirements.txt",
+                parent=self.root,
+            )
+            return
+        self._ble_scanning = True
+        try:
+            self.ble_status_label.configure(
+                text="Scanning for Bluetooth devices (8 seconds)…", fg=WARNING
+            )
+        except Exception:
+            pass
+
+        def work() -> None:
+            try:
+                devices = asyncio.run(scan_ble(8.0))
+            except Exception as exc:
+                self._ui_queue.put(lambda e=exc: self._ble_scan_done([], e))
+            else:
+                self._ui_queue.put(lambda d=devices: self._ble_scan_done(d))
+
+        threading.Thread(target=work, name="BLE-Scan", daemon=True).start()
+
+    def _ble_scan_done(
+        self, devices: list[BleDeviceInfo], error: Exception | None = None
+    ) -> None:
+        self._ble_scanning = False
+        if error is not None:
+            try:
+                self.ble_status_label.configure(
+                    text=f"Bluetooth scan failed: {error}", fg=DANGER
+                )
+            except Exception:
+                pass
+            log.warning("Bluetooth scan failed: %s", error)
+            return
+        self._ble_devices = list(devices)
+        self._ble_device_map = {}
+        self._ble_device_names = {}
+        labels: list[str] = []
+        for device in devices:
+            label = (
+                f"{device.name or 'Unknown device'} — {device.address} "
+                f"({device.protocol_label})"
+            )
+            labels.append(label)
+            self._ble_device_map[label] = device.address
+            self._ble_device_names[device.address] = device.name or ""
+        if not labels:
+            try:
+                self.ble_device_combo.configure(values=["No devices found"])
+                self.ble_device_var.set("No devices found")
+                self.ble_status_label.configure(
+                    text=(
+                        "No Bluetooth devices found. Power the strip on, disconnect "
+                        "the phone app, then scan again. If it never appears, the "
+                        "controller may be Wi-Fi / Smart Life instead."
+                    ),
+                    fg=WARNING,
+                )
+            except Exception:
+                pass
+            return
+
+        chosen = ""
+        saved = self.settings.ble_strip_address.strip().lower()
+        if saved:
+            for label, address in self._ble_device_map.items():
+                if address.lower() == saved:
+                    chosen = label
+                    break
+        if not chosen:
+            likely = [device for device in devices if device.likely_led]
+            if likely:
+                target = likely[0].address
+                chosen = next(
+                    (
+                        label
+                        for label, address in self._ble_device_map.items()
+                        if address == target
+                    ),
+                    labels[0],
+                )
+            else:
+                chosen = labels[0]
+        try:
+            self.ble_device_combo.configure(values=labels)
+            self.ble_device_var.set(chosen)
+            self.ble_status_label.configure(
+                text=f"Found {len(devices)} devices. Selected {chosen}. "
+                "Click Save & connect.",
+                fg=SUCCESS if any(device.likely_led for device in devices) else MUTED,
+            )
+        except Exception:
+            pass
+        log.info("Bluetooth scan found %s devices", len(devices))
+
+    def _test_ble_colour(self) -> None:
+        address = self._ble_selected_address() or self.settings.ble_strip_address.strip()
+        if not address:
+            messagebox.showwarning(
+                "Bluetooth LED strip",
+                "Scan for a strip and choose it first.",
+                parent=self.root,
+            )
+            return
+        if self._ble_testing:
+            return
+        if (
+            self.settings.ble_strip_sync
+            and address.lower() == self.settings.ble_strip_address.strip().lower()
+        ):
+            self.ble_sync.request_sync((255, 0, 0))
+            try:
+                self.ble_status_label.configure(
+                    text="Test red queued through the running Bluetooth bridge.",
+                    fg=SUCCESS,
+                )
+            except Exception:
+                pass
+            return
+        self._ble_testing = True
+        protocol = self._ble_selected_protocol()
+        try:
+            self.ble_status_label.configure(text="Testing red…", fg=WARNING)
+        except Exception:
+            pass
+
+        def work() -> None:
+            try:
+                result = asyncio.run(
+                    ble_send_test_color(address, protocol=protocol, color=(255, 0, 0))
+                )
+            except Exception as exc:
+                self._ui_queue.put(lambda e=exc: self._ble_test_done(False, str(e)))
+            else:
+                self._ui_queue.put(
+                    lambda r=result: self._ble_test_done(
+                        True,
+                        f"Connected ({r['protocol_label']}); "
+                        f"{len(r['sent'])} frames sent.",
+                    )
+                )
+
+        threading.Thread(target=work, name="BLE-Test", daemon=True).start()
+
+    def _ble_test_done(self, ok: bool, detail: str) -> None:
+        self._ble_testing = False
+        try:
+            self.ble_status_label.configure(
+                text=detail, fg=SUCCESS if ok else DANGER
+            )
+        except Exception:
+            pass
+        log.info("Bluetooth strip test -> %s (%s)", ok, detail)
 
     # ------------------------------------------------------------------
     # About page
@@ -3044,9 +5707,9 @@ class RGBApp:
         self._button(
             row, "Open engine on GitHub", lambda: webbrowser.open(ENGINE_REPO), "secondary"
         ).pack(side="left")
-        if SUPPORT_URL or _support_qr_path().exists():
+        if _support_available():
             self._button(
-                row, "Support LapRGB", self._open_support, "secondary"
+                row, f"☕ Support {APP_NAME}", self._open_support, "secondary"
             ).pack(side="left", padx=(6, 0))
 
         hardware_outer, hardware = self._card(inner, fill="x", pady=(0, 10))
@@ -3070,7 +5733,8 @@ class RGBApp:
                 "Audio: WASAPI loopback via soundcard, with PyAudioWPatch and "
                 "sounddevice fallbacks\n"
                 "Screen: mss capture with salience-weighted vivid-colour sampling\n"
-                "Other RGB: optional OpenRGB SDK bridge on a background thread\n"
+                "Other RGB: optional OpenRGB SDK bridge and Bluetooth LED strip, "
+                "each on a background thread\n"
                 "Effects: rendered on a background thread at up to 30 FPS"
             ),
             bg=CARD,
@@ -3093,10 +5757,12 @@ class RGBApp:
         tk.Label(
             credits,
             text=(
-                "LapRGB by Gagan, built with AI pair-programming assistance from OpenCode.\n"
+                f"{APP_NAME} by Gagan, built with AI pair-programming assistance from OpenCode.\n"
                 "DeviceIoControl/CppKeyboardColour for the official engine and reverse-engineering notes.\n"
                 "silent-ram/ClevoLEDKeyboardControl for the DCHU protocol reference.\n"
                 "jath03/openrgb-python for the optional OpenRGB SDK bridge.\n"
+                "madhead/saberlight, user154lt/ELK-BLEDOM-Command-Util and "
+                "bejiihiu/lotus-lantern for Bluetooth LED protocol references.\n"
                 "soundcard, PyAudioWPatch, mss, Pillow and pystray for the supporting libraries."
             ),
             bg=CARD,
@@ -3108,15 +5774,15 @@ class RGBApp:
         ).pack(fill="x")
 
         support_qr = _support_qr_path()
-        if SUPPORT_URL or support_qr.exists():
+        if _support_available():
             support_outer, support = self._card(inner, fill="x", pady=(10, 0))
-            self._card_title(support, "Support LapRGB")
+            self._card_title(support, f"☕ Support {APP_NAME}")
             tk.Label(
                 support,
                 text=(
-                    "LapRGB is free and made in my spare time. If it has made your "
-                    "keyboard setup better, you can buy me a coffee. No pressure — "
-                    "nothing is blocked."
+                    f"{APP_NAME} is free and made in my spare time. If it has made "
+                    "your keyboard setup better, you can buy me a coffee ☕. No "
+                    "pressure — nothing is blocked."
                 ),
                 bg=CARD,
                 fg=MUTED,
@@ -3131,10 +5797,10 @@ class RGBApp:
 
                     image = Image.open(support_qr).convert("RGB")
                     image.thumbnail((190, 190), Image.Resampling.LANCZOS)
-                    self._support_qr_photo = ImageTk.PhotoImage(image)
+                    self._about_qr_photo = ImageTk.PhotoImage(image)
                     tk.Label(
                         support,
-                        image=self._support_qr_photo,
+                        image=self._about_qr_photo,
                         bg=CARD,
                         bd=0,
                         highlightthickness=0,
@@ -3221,13 +5887,18 @@ class RGBApp:
         # The hardware has four brightness levels; run it at full and let the
         # software brightness slider do the smooth dimming.
         self.keyboard.set_brightness(4)
-        self.settings.support_prompt_launches = min(
-            1_000_000, self.settings.support_prompt_launches + 1
-        )
+        if _support_available():
+            self.settings.support_prompt_launches = min(
+                1_000_000, self.settings.support_prompt_launches + 1
+            )
         self.rgb_sync.start()
+        self.ble_sync.start()
+        self.direct_rgb_sync.start()
+        self.device_discovery.start()
         self._schedule_save()
         self._poll()
-        self.root.after(12000, self._maybe_show_support_prompt)
+        if _support_available():
+            self.root.after(12000, self._maybe_show_support_prompt)
 
         if self.settings.restore_last_mode and not getattr(self.store, "corrupt", False):
             self._starting = True
@@ -3557,6 +6228,25 @@ class RGBApp:
         except Exception:
             log.exception("Error stopping OpenRGB bridge")
         try:
+            self.ble_sync.stop()
+        except Exception:
+            log.exception("Error stopping Bluetooth strip bridge")
+        try:
+            self.direct_rgb_sync.stop()
+        except Exception:
+            log.exception("Error stopping direct controller bridge")
+        try:
+            self.device_discovery.stop()
+        except Exception:
+            log.exception("Error stopping Windows device discovery")
+        self._close_add_device_dialog()
+        for window in list(self._device_dialogs.values()):
+            try:
+                window.destroy()
+            except Exception:
+                pass
+        self._device_dialogs.clear()
+        try:
             self.hooks.stop()
         except Exception:
             log.exception("Error stopping hooks")
@@ -3637,6 +6327,15 @@ class RGBApp:
             self._stop_all()
         elif action == "power_off":
             self._power_off()
+        elif action == "tray_effects":
+            self.root.deiconify()
+            self.root.lift()
+            try:
+                self.root.focus_force()
+            except Exception:
+                pass
+            self.show_page("settings", save=False)
+            self._open_tray_effects_dialog()
         elif action == "support":
             self._open_support()
         elif action == "exit":
@@ -3646,6 +6345,8 @@ class RGBApp:
     # Support prompt
     # ------------------------------------------------------------------
     def _open_support(self) -> None:
+        if not _support_available():
+            return
         qr = _support_qr_path()
         if qr.exists():
             self._show_support_qr(qr)
@@ -3670,7 +6371,7 @@ class RGBApp:
 
             window = tk.Toplevel(self.root)
             self._support_window = window
-            window.title(f"Support {APP_NAME}")
+            window.title(f"☕ Support {APP_NAME}")
             window.configure(bg=BG)
             window.resizable(False, False)
             window.transient(self.root)
@@ -3679,7 +6380,7 @@ class RGBApp:
             frame.pack(fill="both", expand=True, padx=12, pady=12)
             tk.Label(
                 frame,
-                text="Support LapRGB",
+                text=f"☕ Support {APP_NAME}",
                 bg=CARD,
                 fg=TEXT,
                 font=(FONT_SEMI, 15),
@@ -3728,7 +6429,7 @@ class RGBApp:
             self._support_window = None
 
     def _maybe_show_support_prompt(self) -> None:
-        if not (SUPPORT_URL or _support_qr_path().exists()):
+        if not _support_available():
             return
         if self._closing or self._support_toast is not None:
             return
@@ -3761,7 +6462,7 @@ class RGBApp:
         inner.pack(padx=16, pady=12)
         tk.Label(
             inner,
-            text="Thanks for using LapRGB",
+            text=f"☕ Thanks for using {APP_NAME}",
             bg=CARD,
             fg=TEXT,
             font=(FONT_SEMI, 11),
@@ -3770,9 +6471,9 @@ class RGBApp:
         tk.Label(
             inner,
             text=(
-                "LapRGB is free and made in my spare time. If it has made your "
-                "keyboard setup better, you can scan the support QR in the About "
-                "page. No pressure — nothing is blocked."
+                f"{APP_NAME} is free and made in my spare time. If it has made your "
+                "keyboard setup better, you can buy me a coffee ☕ with the QR in "
+                "the About page. No pressure - nothing is blocked."
             ),
             bg=CARD,
             fg=MUTED,
@@ -3784,7 +6485,9 @@ class RGBApp:
 
         row = tk.Frame(inner, bg=CARD)
         row.pack(fill="x")
-        self._button(row, "Support LapRGB", self._open_support, "primary").pack(side="left")
+        self._button(row, f"☕ Support {APP_NAME}", self._open_support, "primary").pack(
+            side="left"
+        )
         self._button(row, "Maybe later", self._snooze_support, "ghost").pack(
             side="left", padx=(6, 0)
         )
@@ -3839,7 +6542,8 @@ class RGBApp:
             else:
                 self._update_live_state()
         except Exception:
-            log.exception("UI poll failed")
+            if not self._closing:
+                log.exception("UI poll failed")
         if not self._closing:
             self._poll_job = self.root.after(interval, self._poll)
 
@@ -3855,6 +6559,8 @@ class RGBApp:
                 log.exception("Deferred UI action failed")
 
     def _update_live_state(self) -> None:
+        if self._closing:
+            return
         snap = self.effects.snapshot()
         mode = str(snap.get("mode", "off"))
         color = tuple(snap.get("color", (0, 0, 0)))
@@ -3869,7 +6575,9 @@ class RGBApp:
             effect = EFFECT_BY_ID.get(effect_id, {})
             if not effect:
                 effect = ZONE_EFFECT_BY_ID.get(effect_id, {})
-            self.now_title.configure(text=effect.get("label", "Effect"))
+            icon = effect_icon(effect_id)
+            title = effect.get("label", "Effect")
+            self.now_title.configure(text=f"{icon}  {title}" if icon else title)
             self.now_sub.configure(text=effect.get("desc", ""))
         elif mode == "zones":
             self._highlight_effect(None)
@@ -3983,6 +6691,35 @@ class RGBApp:
             self.openrgb_status_label.configure(text=text, fg=colour)
         except Exception:
             pass
+
+        try:
+            sync = self.ble_sync.status()
+            state = str(sync.get("state", "disabled"))
+            if not sync.get("enabled"):
+                text = "Bluetooth strip sync is off."
+                colour = MUTED
+            elif state == "connected":
+                text = str(sync.get("detail", "Bluetooth strip connected."))
+                colour = SUCCESS
+            elif state in {"error", "unavailable"}:
+                text = str(sync.get("detail", "Bluetooth strip error."))
+                colour = DANGER
+            elif state == "needs_device":
+                text = str(sync.get("detail", "Choose a Bluetooth strip."))
+                colour = WARNING
+            else:
+                text = str(sync.get("detail", "Waiting for the Bluetooth strip…"))
+                colour = WARNING
+            self.ble_status_label.configure(text=text, fg=colour)
+        except Exception:
+            pass
+
+        self._update_direct_status()
+        if self._current_page == "devices" and hasattr(self, "devices_scroll"):
+            try:
+                self._refresh_devices_page()
+            except Exception:
+                log.debug("Could not refresh the Devices page", exc_info=True)
 
     # ------------------------------------------------------------------
     # Settings persistence / info
@@ -4178,12 +6915,20 @@ class RGBApp:
             try:
                 request = urllib.request.Request(
                     "https://api.github.com/repos/DeviceIoControl/CppKeyboardColour/releases/latest",
-                    headers={"User-Agent": f"LapRGB/{APP_VERSION}"},
+                    headers={"User-Agent": f"{APP_NAME}/{APP_VERSION}"},
                 )
                 with urllib.request.urlopen(request, timeout=10) as response:
-                    data = json.loads(response.read().decode("utf-8"))
+                    data = json.loads(response.read(262_144).decode("utf-8"))
                 tag = str(data.get("tag_name", "")).strip()
-                url = str(data.get("html_url") or ENGINE_RELEASES)
+                raw_url = str(data.get("html_url") or "")
+                parsed = urllib.parse.urlsplit(raw_url)
+                url = (
+                    raw_url
+                    if parsed.scheme == "https"
+                    and parsed.netloc.lower() == "github.com"
+                    and parsed.path.startswith("/DeviceIoControl/CppKeyboardColour/releases")
+                    else ENGINE_RELEASES
+                )
                 self._ui_queue.put(
                     lambda: self._update_check_done(tag, url, None, silent)
                 )

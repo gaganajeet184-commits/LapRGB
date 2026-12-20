@@ -1,4 +1,4 @@
-﻿"""Effect engine.
+"""Effect engine.
 
 The engine renders colours on a background thread and pushes them to the
 keyboard through the direct DLL path. No process spawning, no per-beat lag.
@@ -891,7 +891,7 @@ class EffectEngine:
             return
 
         # Skip duplicate frames (the DLL call is cheap but not free).
-        if color == self._last_sent and (now - self._last_send_time) < 0.5:
+        if self._last_zones is None and color == self._last_sent and (now - self._last_send_time) < 0.5:
             return
         ok = self.controller.apply(*color) if self.controller is not None else False
         if ok:

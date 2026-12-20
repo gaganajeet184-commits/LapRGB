@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import csv
 import sys
 from pathlib import Path
@@ -50,7 +51,7 @@ def main() -> int:
         row["bass"] = float(row["bass"])
         row["mid"] = float(row["mid"])
         row["high"] = float(row["high"])
-        row["colour"] = tuple(eval(row["colour"]))
+        row["colour"] = tuple(ast.literal_eval(row["colour"]))
     rows.sort(key=lambda row: row["t"])
 
     image = Image.new("RGB", (WIDTH, HEIGHT), (18, 20, 28))

@@ -19,8 +19,21 @@ import rgbapp.openrgb_sync as bridge  # noqa: E402
 
 
 class FakeDevice:
-    def __init__(self, leds: int = 9, color_mode: int = 1, colors_max: int = 1) -> None:
+    def __init__(
+        self,
+        leds: int = 9,
+        color_mode: int = 1,
+        colors_max: int = 1,
+        name: str = "",
+        serial: str = "",
+        device_type: str = "FAN",
+    ) -> None:
         self.custom_mode = False
+        self.name = name
+        self.serial = serial
+        self.location = ""
+        self.type = SimpleNamespace(name=device_type)
+        self.zones = []
         self.leds = [object() for _ in range(leds)]
         self.modes = [SimpleNamespace(color_mode=color_mode, colors_max=colors_max)]
         self.active_mode = 0
@@ -67,6 +80,16 @@ class FakeClient:
 
     def disconnect(self) -> None:
         self.disconnected = True
+
+
+class FailingClient:
+    attempts = 0
+
+    def __init__(self, address="127.0.0.1", port=6742, name="LapRGB") -> None:
+        FailingClient.attempts += 1
+
+    def connect(self) -> None:
+        raise RuntimeError("test server is offline")
 
 
 def install_fake_openrgb() -> None:
@@ -169,6 +192,101 @@ def test_fake_bridge_round_trip() -> None:
         raise AssertionError("bridge did not disconnect on shutdown")
 
 
+def test_no_automatic_retry() -> None:
+    install_fake_openrgb()
+    package = sys.modules["openrgb"]
+    original_client = package.OpenRGBClient
+    package.OpenRGBClient = FailingClient
+    FailingClient.attempts = 0
+    settings = SimpleNamespace(
+        openrgb_sync=True,
+        openrgb_host="127.0.0.1",
+        openrgb_port=6742,
+        openrgb_zone_mode="auto",
+    )
+    sync = bridge.OpenRGBSync(settings)
+    sync.start()
+    try:
+        sync.request_sync((1, 2, 3))
+        deadline = time.monotonic() + 3.0
+        while FailingClient.attempts < 1 and time.monotonic() < deadline:
+            time.sleep(0.03)
+        # Wait past several old retry intervals.  The bridge must stay paused
+        # instead of hammering a server that is not running.
+        time.sleep(1.8)
+        if FailingClient.attempts != 1:
+            raise AssertionError(
+                f"failed bridge retried automatically ({FailingClient.attempts} attempts)"
+            )
+        if sync.status()["state"] != "error":
+            raise AssertionError(f"unexpected failed state: {sync.status()}")
+        sync.reconnect()
+        deadline = time.monotonic() + 3.0
+        while FailingClient.attempts < 2 and time.monotonic() < deadline:
+            time.sleep(0.03)
+        if FailingClient.attempts != 2:
+            raise AssertionError("manual reconnect did not make exactly one new attempt")
+    finally:
+        sync.stop()
+        package.OpenRGBClient = original_client
+
+
+def test_device_list_and_per_device_pause() -> None:
+    install_fake_openrgb()
+    settings = SimpleNamespace(
+        openrgb_sync=True,
+        openrgb_host="127.0.0.1",
+        openrgb_port=6742,
+        openrgb_zone_mode="auto",
+        openrgb_disabled_devices=[],
+    )
+    first = FakeDevice(leds=4, name="Corsair Fan", serial="FAN-1", device_type="FAN")
+    second = FakeDevice(
+        leds=8, name="Corsair Mousepad", serial="MAT-2", device_type="MOUSEMAT"
+    )
+    client = SimpleNamespace(devices=[first, second])
+    sync = bridge.OpenRGBSync(settings)
+
+    if bridge.device_identifier(first, 0) == bridge.device_identifier(second, 1):
+        raise AssertionError("twin devices need distinct stable identifiers")
+    twin_a = FakeDevice(leds=4, name="Corsair Fan", serial="", device_type="FAN")
+    twin_b = FakeDevice(leds=4, name="Corsair Fan", serial="", device_type="FAN")
+    if bridge.device_identifier(twin_a, 0) == bridge.device_identifier(twin_b, 1):
+        raise AssertionError("unnamed/unserialized twin devices need distinct identifiers")
+    sync._device_info = bridge.describe_devices(client, set())
+    status = sync.status()
+    if len(status["device_list"]) != 2:
+        raise AssertionError(f"device list is missing entries: {status}")
+    if status["device_list"][0]["type"] != "Fan":
+        raise AssertionError(f"OpenRGB type label is wrong: {status['device_list'][0]}")
+    if status["device_list"][1]["type"] != "Mouse pad":
+        raise AssertionError(f"OpenRGB mousepad label is wrong: {status['device_list'][1]}")
+    if not all(item["enabled"] for item in status["device_list"]):
+        raise AssertionError("new OpenRGB devices should be enabled")
+
+    sync._send_frame((10, 20, 30), None, client)
+    if not first.solid or not second.solid:
+        raise AssertionError("initial frame did not reach both devices")
+    settings.openrgb_disabled_devices = [
+        bridge.device_identifier(first, 0)
+    ]
+    sync._send_frame((40, 50, 60), None, client)
+    if first.solid[-1][0] != (10, 20, 30):
+        raise AssertionError("paused OpenRGB device still received a frame")
+    if second.solid[-1][0] != (40, 50, 60):
+        raise AssertionError("unpaused OpenRGB device did not receive the frame")
+    status = sync.status()
+    if status["device_list"][0]["enabled"]:
+        raise AssertionError("device_list did not reflect the pause setting")
+    if not status["device_list"][1]["enabled"]:
+        raise AssertionError("unrelated device was marked paused")
+
+    sync._last_sent = ((1, 2, 3), None)
+    sync.refresh()
+    if sync._last_sent is not None:
+        raise AssertionError("refresh did not invalidate the last frame")
+
+
 def test_disabled_and_unreachable() -> None:
     settings = SimpleNamespace(
         openrgb_sync=False,
@@ -190,6 +308,8 @@ def main() -> int:
     test_blend()
     test_zone_split_delivery()
     test_fake_bridge_round_trip()
+    test_no_automatic_retry()
+    test_device_list_and_per_device_pause()
     test_disabled_and_unreachable()
     print("OpenRGB bridge checks passed")
     return 0

@@ -716,29 +716,33 @@ class KeyboardController:
     def apply_zones(self, zones: list[tuple[int, int, int]]) -> bool:
         if not zones:
             return False
-        if self._mode == "wmi" and self.wmi is not None and self.wmi.available:
-            ok = self.wmi.set_colours(zones)
-            if ok:
-                return True
-            self._last_error = self.wmi.detail
-            log.warning("3-zone WMI failed: %s", self._last_error)
-            if self.cli.available:
-                self._mode = "cli"
-            else:
-                self._mode = "none"
-                return False
-        if self._mode == "cli" and self.info.keyboard_type == "triple":
-            ok = self.cli.set_colours(zones)
-            if not ok:
-                self._last_error = "3-zone CLI colour command failed"
-            return ok
-        # Single-zone hardware, an unknown fallback or a mode that only has the
-        # averaged path: average the requested zones so the app still produces
-        # sensible light.
-        r = sum(z[0] for z in zones) // len(zones)
-        g = sum(z[1] for z in zones) // len(zones)
-        b = sum(z[2] for z in zones) // len(zones)
-        return self.apply(r, g, b)
+        with self._lock:
+            if self._mode == "wmi" and self.wmi is not None and self.wmi.available:
+                ok = self.wmi.set_colours(zones)
+                if ok:
+                    self._last_rgb = None
+                    return True
+                self._last_error = self.wmi.detail
+                log.warning("3-zone WMI failed: %s", self._last_error)
+                if self.cli.available:
+                    self._mode = "cli"
+                else:
+                    self._mode = "none"
+                    return False
+            if self._mode == "cli" and self.info.keyboard_type == "triple":
+                ok = self.cli.set_colours(zones)
+                if ok:
+                    self._last_rgb = None
+                else:
+                    self._last_error = "3-zone CLI colour command failed"
+                return ok
+            # Single-zone hardware, an unknown fallback or a mode that only has the
+            # averaged path: average the requested zones so the app still produces
+            # sensible light.
+            r = sum(z[0] for z in zones) // len(zones)
+            g = sum(z[1] for z in zones) // len(zones)
+            b = sum(z[2] for z in zones) // len(zones)
+            return self.apply(r, g, b)
 
     def set_brightness(self, level: int) -> bool:
         """Set the hardware brightness level (0..4) when using the direct DLL."""

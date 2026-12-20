@@ -13,13 +13,18 @@ import subprocess
 import sys
 from pathlib import Path
 
-from .constants import STARTUP_TASK_NAME
+from .constants import LEGACY_STARTUP_TASKS, STARTUP_TASK_NAME
 from .log import get_logger
 
 log = get_logger("startup")
 
 TASK_NAME = STARTUP_TASK_NAME
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+_LEGACY_TASK_CLEANUP = "\n".join(
+    f"Unregister-ScheduledTask -TaskName {name!r} -Confirm:$false "
+    "-ErrorAction SilentlyContinue"
+    for name in LEGACY_STARTUP_TASKS
+)
 
 
 def _startup_command() -> tuple[str, str, str]:
@@ -74,8 +79,7 @@ def apply_startup(enabled: bool) -> None:
         script = f"""
 $ErrorActionPreference = 'Stop'
 $task = {_ps_quote(TASK_NAME)}
-$legacyTask = 'LapRGB 3-Zone'
-Unregister-ScheduledTask -TaskName $legacyTask -Confirm:$false -ErrorAction SilentlyContinue
+{_LEGACY_TASK_CLEANUP}
 $exe = {_ps_quote(exe)}
 $arguments = {_ps_quote(arguments)}
 $workdir = {_ps_quote(workdir)}
@@ -93,8 +97,7 @@ exit 0
         script = f"""
 $ErrorActionPreference = 'Stop'
 $task = {_ps_quote(TASK_NAME)}
-$legacyTask = 'LapRGB 3-Zone'
-Unregister-ScheduledTask -TaskName $legacyTask -Confirm:$false -ErrorAction SilentlyContinue
+{_LEGACY_TASK_CLEANUP}
 Unregister-ScheduledTask -TaskName $task -Confirm:$false -ErrorAction SilentlyContinue
 $runKey = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run'
 Remove-ItemProperty -Path $runKey -Name $task -ErrorAction SilentlyContinue

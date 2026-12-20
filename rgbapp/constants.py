@@ -14,9 +14,10 @@ from pathlib import Path
 ZONE_EDITION = False
 APP_NAME = "LapRGB"
 APP_VERSION = "2.2.0"
-APP_TAGLINE = "All-in-one RGB control and syncing for CLEVO / Tongfang laptops"
+APP_TAGLINE = "One app. Every RGB you own."
 SINGLE_INSTANCE_NAME = "LapRGB_SingleInstance"
 STARTUP_TASK_NAME = "LapRGB"
+LEGACY_STARTUP_TASKS = ("LapRGB 3-Zone",)
 TRAY_ICON_ID = "laprgb"
 
 ENGINE_NAME = "CLEVO Keyboard Colour"
@@ -28,6 +29,10 @@ PROTOCOL_REPO = "https://github.com/silent-ram/ClevoLEDKeyboardControl"
 # Optional public support page.  Leave empty to use the bundled UPI QR asset
 # instead.  The QR is an image; no UPI ID or phone number is written in the UI,
 # docs or source code.
+#
+# ``SUPPORT_ENABLED`` lets a private build share this source tree without showing
+# any donation UI.  The public LapRGB build keeps it on.
+SUPPORT_ENABLED = True
 SUPPORT_URL = ""
 SUPPORT_QR_NAME = "assets/support-upi-qr.png"
 
@@ -277,6 +282,61 @@ EFFECTS: list[dict] = [
 ]
 
 EFFECT_BY_ID = {effect["id"]: effect for effect in EFFECTS}
+
+# The tray menu is intentionally smaller than the full Effects page.  These
+# defaults are the long-standing quick picks plus Colour Wave, which is a
+# favourite and was missing from the old fixed list.
+DEFAULT_TRAY_EFFECTS: list[str] = [
+    "breathe",
+    "colourtransform",
+    "heartbeat",
+    "colourwave",
+    "fire",
+    "ocean",
+    "aurora",
+    "police",
+    "party",
+]
+
+# Small visual markers for the effect picker and tray menu.  These are kept
+# separate from the effect descriptions so the labels stay searchable and the
+# protocol/engine code never needs to deal with presentation details.
+EFFECT_ICONS: dict[str, str] = {
+    "breathe": "🌬️",
+    "freshbreathe": "❄️",
+    "colourtransform": "🌈",
+    "blink": "💡",
+    "heartbeat": "💓",
+    "colourwave": "🌊",
+    "sakuratransform": "🌸",
+    "sakurasunset": "🌅",
+    "sunsetbreathe": "🌇",
+    "pinkbreathe": "🌷",
+    "awesome": "✨",
+    "fire": "🔥",
+    "ocean": "🌊",
+    "aurora": "🌌",
+    "candle": "🕯️",
+    "lightning": "⚡",
+    "police": "🚨",
+    "party": "🎉",
+    "matrix": "🟩",
+    "reading": "📖",
+    "typing": "⌨️",
+    "zone_breathe": "🫧",
+    "zone_rainbow": "🌈",
+    "zone_wave": "🌊",
+    "zone_police": "🚨",
+    "zone_aurora": "🌌",
+    "zone_sunset": "🌇",
+    "zone_ocean": "🐋",
+    "zone_sakura": "🌸",
+}
+
+
+def effect_icon(effect_id: str) -> str:
+    """Return the display icon for an effect, or an empty string."""
+    return EFFECT_ICONS.get(str(effect_id), "")
 
 # Effects that drive the left, middle and right lighting zones independently.
 # These are only shown by the 3-zone lighting layout.  The upstream CLEVO engine

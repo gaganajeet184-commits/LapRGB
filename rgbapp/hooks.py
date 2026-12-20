@@ -36,6 +36,9 @@ class IdleMonitor:
     def __init__(self) -> None:
         self._user32 = ctypes.windll.user32
         self._kernel32 = ctypes.windll.kernel32
+        self._user32.GetLastInputInfo.argtypes = [ctypes.POINTER(_LASTINPUTINFO)]
+        self._user32.GetLastInputInfo.restype = wintypes.BOOL
+        self._kernel32.GetTickCount.restype = wintypes.DWORD
         self._last = _LASTINPUTINFO()
         self._last.cbSize = ctypes.sizeof(_LASTINPUTINFO)
 
@@ -43,8 +46,9 @@ class IdleMonitor:
         try:
             if not self._user32.GetLastInputInfo(ctypes.byref(self._last)):
                 return 0.0
-            tick = self._kernel32.GetTickCount()
-            return max(0.0, (tick - self._last.dwTime) / 1000.0)
+            tick = int(self._kernel32.GetTickCount())
+            elapsed_ms = (tick - int(self._last.dwTime)) & 0xFFFFFFFF
+            return elapsed_ms / 1000.0
         except Exception:
             return 0.0
 

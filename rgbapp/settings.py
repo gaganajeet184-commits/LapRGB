@@ -12,6 +12,7 @@ from typing import Any
 
 from .constants import (
     DATA_DIR,
+    DEFAULT_TRAY_EFFECTS,
     EFFECT_BY_ID,
     SETTINGS_FILE,
     ZONE_EFFECT_BY_ID,
@@ -65,6 +66,12 @@ class Settings:
     typing_pulse: bool = True
     typing_mode: str = ""              # off | on | always (empty = migrate)
 
+    # System tray effect shortcuts.  Empty is valid: the Effects submenu then
+    # simply shows a disabled "No effects selected" item.
+    tray_effects: list[str] = field(
+        default_factory=lambda: list(DEFAULT_TRAY_EFFECTS)
+    )
+
     # Idle
     idle_dim_enabled: bool = False
     idle_dim_minutes: int = 5
@@ -85,6 +92,23 @@ class Settings:
     openrgb_host: str = "127.0.0.1"
     openrgb_port: int = 6742
     openrgb_zone_mode: str = "auto"   # auto | average | split
+    # Per-device pause list for the Devices page.  Stable OpenRGB identifiers
+    # are stored so a named device can be silenced without stopping the whole
+    # bridge.
+    openrgb_disabled_devices: list[str] = field(default_factory=list)
+
+    # Direct controller lightbar sync.  This does not use OpenRGB: supported
+    # Sony controllers are detected over USB/Bluetooth and mirrored directly.
+    direct_rgb_sync: bool = True
+    direct_rgb_brightness: int = 100
+
+    # Optional Bluetooth LED strip.  The strip is whole-strip RGB, so a
+    # three-zone frame is averaged before it is sent.  The address is the
+    # Windows BLE address shown by the in-app scan.
+    ble_strip_sync: bool = False
+    ble_strip_address: str = ""
+    ble_strip_name: str = ""
+    ble_strip_protocol: str = "auto"   # auto | triones | elk
 
     # Support prompt.  Kept deliberately quiet: no first-run popup, no
     # repeated nagging, and a permanent opt-out.
@@ -93,12 +117,13 @@ class Settings:
     support_prompt_disabled: bool = False
 
     # Internal
-    schema: int = 4
+    schema: int = 6
 
     def __post_init__(self) -> None:
         self.normalise()
 
     def normalise(self) -> None:
+        self.schema = 6
         self.solid_color = _clamp_rgb(self.solid_color)
         self.zone_colors = _clamp_zone_colors(self.zone_colors)
         self.brightness = _clamp_int(self.brightness, 0, 100, 100)
@@ -106,7 +131,7 @@ class Settings:
         self.audio_sensitivity = _clamp_int(self.audio_sensitivity, 10, 300, 100)
         self.audio_noise_gate = _clamp_int(self.audio_noise_gate, 0, 50, 8)
         self.audio_beat_threshold = _clamp_int(self.audio_beat_threshold, 0, 100, 60)
-        self.screen_monitor = max(1, int(self.screen_monitor))
+        self.screen_monitor = _clamp_int(self.screen_monitor, 1, 64, 1)
         self.screen_fps = _clamp_int(self.screen_fps, 5, 30, 15)
         self.screen_saturation = _clamp_int(self.screen_saturation, 50, 250, 100)
         # 0 = send each sampled colour immediately.  Raise it only if you
@@ -156,6 +181,34 @@ class Settings:
         self.openrgb_port = _clamp_int(self.openrgb_port, 1, 65535, 6742)
         if self.openrgb_zone_mode not in {"auto", "average", "split"}:
             self.openrgb_zone_mode = "auto"
+        raw_disabled = getattr(self, "openrgb_disabled_devices", [])
+        if not isinstance(raw_disabled, (list, tuple)):
+            raw_disabled = []
+        disabled: list[str] = []
+        for identifier in raw_disabled:
+            identifier = str(identifier or "").strip()
+            if identifier and identifier not in disabled:
+                disabled.append(identifier)
+        self.openrgb_disabled_devices = disabled
+        self.direct_rgb_sync = bool(self.direct_rgb_sync)
+        self.direct_rgb_brightness = _clamp_int(
+            self.direct_rgb_brightness, 0, 100, 100
+        )
+        valid_effects = set(EFFECT_BY_ID) | set(ZONE_EFFECT_BY_ID)
+        raw_tray_effects = getattr(self, "tray_effects", DEFAULT_TRAY_EFFECTS)
+        if not isinstance(raw_tray_effects, (list, tuple)):
+            raw_tray_effects = DEFAULT_TRAY_EFFECTS
+        cleaned: list[str] = []
+        for effect_id in raw_tray_effects:
+            effect_id = str(effect_id)
+            if effect_id in valid_effects and effect_id not in cleaned:
+                cleaned.append(effect_id)
+        self.tray_effects = cleaned
+        self.ble_strip_sync = bool(self.ble_strip_sync)
+        self.ble_strip_address = str(self.ble_strip_address or "").strip()
+        self.ble_strip_name = str(self.ble_strip_name or "").strip()
+        if self.ble_strip_protocol not in {"auto", "triones", "elk"}:
+            self.ble_strip_protocol = "auto"
         allowed_modes = {"solid", "effect", "audio", "screen", "off", "zones"}
         if self.last_mode not in allowed_modes:
             self.last_mode = "solid"

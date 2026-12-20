@@ -2,10 +2,10 @@
 
 **🌈 One app. Every RGB you own.**
 
-LapRGB brings the keyboard, screen, music, and the RGB devices you already
-manage in OpenRGB into one lightweight tray app. Build patterns and waves, react
-to your screen or your music, and keep the lighting matched without juggling
-utilities.
+LapRGB brings the RGB you already own into one setup: your laptop keyboard, a
+DualShock 4 lightbar, and the devices you manage in OpenRGB. Build patterns and
+waves, react to your screen or your music, and keep the lighting matched — all
+from one lightweight tray app.
 
 <p align="center">
   <img src="assets/screenshot.png" alt="LapRGB main window with the Effects page open" width="860">
@@ -16,8 +16,8 @@ utilities.
 Device setup**, even when the hardware supports the other mode.
 
 **🧩 Not five utilities in a trench coat:** keyboard control, patterns, waves,
-Screen Sync, Audio Sync, typing reactions and OpenRGB device matching are built
-in.
+Screen Sync, Audio Sync, typing reactions, direct DualShock 4 lightbar sync,
+custom tray effects and OpenRGB device matching are built in.
 
 **🚀 A modern alternative to the OEM RGB app:** the bundled Control Center is
 often heavy and limited. LapRGB gives supported CLEVO/Tongfang laptops a fast,
@@ -39,11 +39,16 @@ tray-first RGB experience without the bloat.
 | 🖥️ Screen | Screen colours follow your keyboard in real time |
 | 🎵 Audio | Music and system sound drive colour, brightness, and motion |
 | ⌨️ Typing | Key presses add a short reaction without interrupting the current mode |
+| 🎮 DualShock 4 lightbar | Detected over USB or Bluetooth and mirrored directly, with no OpenRGB server required |
 | 🔗 OpenRGB devices | Keyboard colours are mirrored or split across devices OpenRGB already controls |
+| Devices page | One card per keyboard, controller, mouse, headset, strip, cooler, motherboard, RAM, GPU and other detected light |
+| 💡 Bluetooth LED strip | An optional Gesto-style BLE strip mirrors the current colour or effect |
 
-LapRGB controls the laptop's built-in RGB keyboard; it does not add per-key RGB
-or control arbitrary USB keyboards directly. OpenRGB matching requires OpenRGB
-to be running with its SDK server enabled.
+LapRGB controls the laptop's built-in RGB keyboard and can drive a Sony
+DualShock 4 lightbar directly. It does not add per-key RGB or control arbitrary
+USB keyboards directly. Other RGB hardware is reached through OpenRGB, which
+requires OpenRGB to be running with its SDK server enabled. The Bluetooth strip
+is a separate, optional output and is still being hardware-validated.
 
 ---
 
@@ -170,6 +175,33 @@ appears black, use Audio Sync instead.
 Typing reactions preserve independent zone colours. They never interrupt Audio
 Sync or Screen Sync, and they work with the 3-zone effects.
 
+### 🔗 Devices page: every light in one place
+
+The **Devices** page is the central hardware view. It merges the laptop
+keyboard, direct controllers, OpenRGB devices, an optional Bluetooth strip and
+Windows device discovery into one card grid:
+
+- **Automatic Windows detection:** Windows PnP and HID LampArray are scanned in
+  the background, then classified as keyboard, mouse, mousepad, headset,
+  speaker, microphone, controller, strip, cooler, fan, motherboard, memory, GPU,
+  lighting or generic USB/HID. The scan refreshes every 20 seconds and can be
+  forced with **Rescan devices**.
+- **Device-type sections:** Keyboard, Controllers, Mice & mousepads, Audio,
+  Lighting strips & lights, Cooling & internal components, and Other USB/HID
+  lighting. Empty sections explain the normal connection path instead of
+  disappearing.
+- **Large drawn icons, right-click actions and Adjust dialogs:** every card has
+  a context menu for rescanning, pausing, testing or opening the relevant setup
+  page. **Add RGB device** lists every supported type with the right next step.
+- **Honest status:** a device whose Windows driver is present is shown as
+  *Driver present*, not as directly controllable. LapRGB explains that OpenRGB
+  or the vendor app is the control path unless a direct protocol exists.
+- **Per-device controls:** OpenRGB devices can be paused individually without
+  stopping the whole bridge; the DualShock 4 has its own brightness slider.
+- **No fake RGB support:** detection only means Windows can see the hardware.
+  OpenRGB remains the broad path for internal motherboards, RAM, GPUs, AIO
+  pumps, fans and third-party peripherals.
+
 ### 🔗 Other RGB devices through OpenRGB
 
 LapRGB can mirror its current lighting to every device that
@@ -180,7 +212,8 @@ LapRGB can mirror its current lighting to every device that
 - Default address: `127.0.0.1:6742`.
 - The bridge runs on a background thread with a latest-colour queue, so a slow
   or stopped server never stalls the lighting engine.
-- Lazy reconnect after OpenRGB starts, stops, or restarts.
+- A failed connection is tried once, then paused. LapRGB does not poll or retry
+  in the background; start OpenRGB and press **Save & test** to reconnect.
 - **Colour layout: Auto** splits the current left/centre/right colours across
   each OpenRGB device's LEDs in 3-zone mode. On a single-zone laptop, this lets
   a keyboard, strip, fan, or mouse show the full multi-colour effect.
@@ -191,10 +224,56 @@ LapRGB can mirror its current lighting to every device that
 In the app: **Settings → Other RGB devices (OpenRGB)**. Turn it on, keep the
 server address, choose a colour layout, and press **Save & test**.
 
+### 🎮 Direct controller lightbar (DualShock 4)
+
+A controller should not need a second app just to change colour. LapRGB detects
+a Sony DualShock 4 over USB or Bluetooth and writes its lightbar directly over
+Windows HID:
+
+- Turn it on in **Settings → Controller lightbar (direct)**. It is enabled by
+  default when a supported controller is present.
+- **Test red** sends one safe colour and then restores the current frame.
+- **Rescan** looks again after reconnecting the controller.
+- 3-zone effects are averaged for the single lightbar.
+- A disconnected controller, a locked HID handle, or a game writing to the
+  lightbar never blocks keyboard lighting.
+- DualShock 4 is the verified direct path today. Other controllers and RGB
+  devices remain available through OpenRGB.
+
+### 💡 Bluetooth LED strip (optional preview)
+
+LapRGB can also mirror the keyboard's current colour or effect to a compatible
+whole-strip Bluetooth LED controller, such as the Gesto 5 V USB strip family:
+
+- Scan from **Settings → Bluetooth LED strip**, choose the device, and press
+  **Save & connect**.
+- **Auto protocol** first tries the common Triones / Happy Lighting service
+  (`FFD5` / `FFD9`) and then the ELK-BLEDOM / Lotus Lantern service (`FFF0` /
+  `FFF3`). You can also select a protocol manually.
+- The strip is treated as one lighting zone. A 3-zone keyboard frame is
+  averaged before it is sent, so the strip follows the overall look rather than
+  trying to reproduce a three-zone gradient.
+- **Test red** sends one harmless solid-colour frame so you can confirm the
+  controller responds before enabling sync.
+- The sync worker runs at about 18 updates per second, keeps only the newest
+  colour, and reconnects after a drop without blocking the keyboard engine.
+- Bluetooth is optional. A missing BLE adapter, a controller that only supports
+  Wi-Fi/Smart Life, or a vendor-specific protocol will show a clear status
+  message instead of affecting keyboard control.
+
+> **Hardware note:** the Gesto listing mixes Bluetooth and Wi-Fi/Smart Life
+> marketing images. This feature supports BLE controllers only. If the supplied
+> controller is Wi-Fi/Tuya-based, use its own app; LapRGB will not pretend a BLE
+> device was found. The BLE adapters are included as a preview until the exact
+> retail unit is physically verified.
+
 ### 🖥️ Tray and startup
 
 - Closing the main window keeps LapRGB running in the system tray.
 - The tray menu can reopen the window, change modes, or exit cleanly.
+- **Colour Wave is in the tray Effects menu by default.** Right-click the tray
+  icon → **Effects → Choose tray effects…** to pick exactly which effects are
+  shown. The full Effects page is unchanged.
 - A per-user scheduled task starts LapRGB **elevated, minimized, and tray-only**
   at Windows sign-in.
 - No UAC prompt is shown at sign-in after the initial setup.
@@ -233,13 +312,13 @@ python main.py --layout triple
 
 ---
 
-## 💛 Support
+## ☕ Support
 
 LapRGB is free and every feature works without donating. There is no first-run
 nag, no fake deadline, and no blocked feature.
 
-If LapRGB has made your setup better, you can scan the QR below with GPay,
-PhonePe, Paytm, or any UPI app:
+If LapRGB has made your setup better, you can buy me a coffee ☕ by scanning the
+QR below with GPay, PhonePe, Paytm, or any UPI app:
 
 <p align="center">
   <img src="assets/support-upi-qr.png" alt="Scan to support LapRGB via UPI" width="220">
@@ -271,6 +350,8 @@ run it. See [CHANGELOG.md](CHANGELOG.md) for release notes.
 - A built-in RGB keyboard supported by the CLEVO engine (see
   [COMPATIBILITY.md](COMPATIBILITY.md))
 - OpenRGB (optional) if you want to match other RGB devices
+- A Sony DualShock 4 (optional) for direct lightbar sync; no extra driver or app
+  is needed
 
 The 3-zone layout additionally requires a 3-zone keyboard and `CLEVOMOF.dll`
 registered for WMI. The vendor Control Center usually provides this. LapRGB
@@ -307,7 +388,10 @@ python tools\test_screen_mapping.py
 python tools\test_adaptive_mapping.py
 python tools\test_zone_effects.py
 python tools\test_keyboard_zones.py
+python tools\test_device_discovery.py
 python tools\test_openrgb_sync.py
+python tools\test_direct_rgb.py
+python tools\test_ble_strip.py
 python tools\test_ui_smoke.py
 set LAPRGB_TEST_LAYOUT=triple && python tools\test_ui_smoke.py
 ```
@@ -321,8 +405,11 @@ main.py                    Entry point, auto-detection, runtime layout
 main.spec                  The one PyInstaller definition
 rgbapp/                    UI, effects, keyboard, audio, screen, tray, settings
 rgbapp/openrgb_sync.py     Optional OpenRGB SDK bridge with zone splitting
-assets/                    Application icon and support QR
-tools/                     Offline mapping, analysis, and test utilities
+rgbapp/device_discovery.py Windows PnP, HID LampArray and device classification
+rgbapp/direct_rgb.py       Direct DualShock 4 lightbar bridge over USB/Bluetooth
+rgbapp/ble_strip.py        Optional Bluetooth LED-strip bridge and protocol adapters
+assets/                    Icon, app screenshot, and support QR
+tools/                     Offline mapping, analysis, probe, and test utilities
 CLEVO_KeyboardColour.exe   Official upstream hardware engine (1.26.1208)
 CLEVOMOF.dll               WMI support library for 3-zone keyboards
 InsydeDCHU.dll             Single-zone vendor support library
@@ -348,7 +435,13 @@ Set `LAPRGB_DATA_DIR` to use a portable data folder for testing.
 - 3-zone hardware testing was not possible during this release. Treat that path
   as experimental until it is confirmed on your model.
 - The OpenRGB bridge requires an existing OpenRGB installation and SDK server.
-  LapRGB does not install, launch, or configure OpenRGB.
+  LapRGB does not install, launch, or configure OpenRGB. If the server is not
+  reachable, sync turns itself off instead of retrying forever.
+- Direct controller sync currently supports the Sony DualShock 4 over USB and
+  Bluetooth. It does not emulate a controller, read game input, or change rumble
+  settings; it only writes the lightbar colour.
+- The Bluetooth strip bridge is BLE-only and remains a preview until the retail
+  controller is physically verified.
 - LED order varies between devices. Use **Single colour** for OpenRGB devices
   whose split layout looks wrong.
 - The app is designed to stay lightweight: one-threaded numerical libraries, a
@@ -370,7 +463,10 @@ Set `LAPRGB_DATA_DIR` to use a portable data folder for testing.
   keyboard protocol reference.
 - **[jath03 / openrgb-python](https://github.com/jath03/openrgb-python)** —
   optional OpenRGB SDK client library.
-- The Python, NumPy, SoundDevice, MSS, Pillow, pystray, and Tkinter communities.
+- **[trezor / cython-hidapi](https://github.com/trezor/cython-hidapi)** — HID
+  enumeration for direct controller support.
+- The Python, NumPy, SoundDevice, MSS, Pillow, pystray, hidapi, and Tkinter
+  communities.
 
 See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for bundled components.
 

@@ -1,12 +1,12 @@
-# 💛 Support LapRGB
+# ☕ Support LapRGB
 
 LapRGB is free, open source, and made in spare time. Every feature works without
 donating, and the app never blocks features or invents an urgent deadline.
 
 ## 📱 UPI QR (India only)
 
-If LapRGB has made your setup better, you can scan this QR with GPay, PhonePe,
-Paytm, or any UPI app:
+If LapRGB has made your setup better, you can buy me a coffee ☕ by scanning this
+QR with GPay, PhonePe, Paytm, or any UPI app:
 
 <p align="center">
   <img src="assets/support-upi-qr.png" alt="Scan to support LapRGB via UPI" width="240">

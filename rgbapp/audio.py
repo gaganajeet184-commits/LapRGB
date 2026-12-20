@@ -284,7 +284,6 @@ class AudioEngine:
         try:
             with mic.recorder(samplerate=self._sample_rate, channels=channels, blocksize=1024) as rec:
                 self._set_status(f"capturing: {speaker_name}", source="WASAPI loopback")
-                self._current_speaker_id = speaker_name
                 last_check = time.perf_counter()
                 while self._running:
                     data = rec.record(numframes=1024)
@@ -297,7 +296,10 @@ class AudioEngine:
                         last_check = now
                         try:
                             current = sc.default_speaker()
-                            if current.id != self._current_speaker_id and current.name != speaker_name:
+                            if (
+                                (self._current_speaker_id and current.id != self._current_speaker_id)
+                                or current.name != speaker_name
+                            ):
                                 log.info("Default output changed to %s; restarting capture", current.name)
                                 break
                         except Exception:

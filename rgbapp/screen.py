@@ -629,7 +629,7 @@ def _dominant_color(pixels: np.ndarray) -> tuple[int, int, int]:
         & (luma > 15_000)
         & (luma < 245_000)
     )
-    notable_min = max(32, int(total * 0.003))
+    notable_min = max(32, int(total * 0.01))
     if int(notable.sum()) >= notable_min:
         picked = _pick_colour_bin(flat, notable, weighted=False)
         if picked is not None:
@@ -646,6 +646,7 @@ def _dominant_color(pixels: np.ndarray) -> tuple[int, int, int]:
 _KEYBOARD_COLOURS: list[tuple[int, int, int]] = [
     rgb for name, rgb in PRESETS if name != "White"
 ]
+_OLIVE_PRESET: tuple[int, int, int] = (85, 107, 47)
 
 
 def _colour_saturation(color: tuple[int, int, int]) -> float:
@@ -686,9 +687,12 @@ def _nearest_keyboard_colour(color: tuple[int, int, int]) -> tuple[int, int, int
       preset just because the sampled pixel is a little yellow.
     * Golden / wheat hues (42-52 degrees) become Gold ``#ffc400``.  This keeps
       a yellow coat crisp instead of snapping it to Warm White.
-    * Muted clothing colours (low saturation, not near-white) snap to a clean
-      preset at full brightness.  This is what turns the olive jacket into
-      Olive instead of leaving the keyboard white.
+    * Low-saturation greys and tinted dark scenes (< 32% saturation, e.g.
+      stormy grey-blue or foggy warm grey) keep their sampled shade instead of
+      being snapped into Olive or a vivid preset.
+    * Olive ``#556b2f`` only matches genuine yellow-green olive colours
+      (62-108 degrees, >= 34% saturation) so warm browns and slate greys never
+      collapse into Olive.
     * Bright colours snap to the nearest saturated preset at full brightness.
       Pastel presets are excluded here so they cannot wash out a vivid colour.
     * Muddy/dark saturated colours keep their sampled brightness, so brown
@@ -701,6 +705,9 @@ def _nearest_keyboard_colour(color: tuple[int, int, int]) -> tuple[int, int, int
 
     hue, saturation, value = colorsys.rgb_to_hsv(r / 255.0, g / 255.0, b / 255.0)
     hue_deg = hue * 360.0
+    if saturation < 0.32:
+        return color
+
     if 305.0 <= hue_deg <= 340.0 and saturation >= 0.55:
         return (255, 32, 128)  # Hot Pink
 
@@ -718,37 +725,28 @@ def _nearest_keyboard_colour(color: tuple[int, int, int]) -> tuple[int, int, int
     if forced is not None:
         best = forced
     else:
-        candidates = (
-            _CHROMATIC_COLOURS if saturation >= 0.35 else _KEYBOARD_COLOURS
-        )
+        olive_ok = 62.0 <= hue_deg <= 108.0 and saturation >= 0.34
+        pool = _CHROMATIC_COLOURS if saturation >= 0.45 else _KEYBOARD_COLOURS
+        candidates = [preset for preset in pool if olive_ok or preset != _OLIVE_PRESET]
         best = color
         best_score = 10**9
-        if saturation < 0.35:
-            # Muted clothing/object colours: use RGB distance so an olive jacket
-            # finds the Olive preset instead of a bright green.
-            for preset in candidates:
-                pr, pg, pb = preset
-                distance = (pr - r) ** 2 + (pg - g) ** 2 + (pb - b) ** 2
-                if distance < best_score:
-                    best_score = distance
-                    best = preset
-        else:
-            # Chromatic colours: hue is the reliable signal.  RGB distance alone
-            # would send brown to Olive because both are dark yellow-ish.
-            for preset in candidates:
-                pr, pg, pb = preset
-                ph, ps, _pv = colorsys.rgb_to_hsv(pr / 255.0, pg / 255.0, pb / 255.0)
-                hue_delta = abs(hue - ph)
-                hue_delta = min(hue_delta, 1.0 - hue_delta)
-                sat_delta = abs(saturation - ps)
-                score = hue_delta * hue_delta + 0.05 * sat_delta * sat_delta
-                if score < best_score:
-                    best_score = score
-                    best = preset
+        # Match by hue first with a light saturation tie-breaker so dark/muted
+        # shades are never pulled toward Olive purely because Olive is darker
+        # in 3D RGB space than the other presets.
+        for preset in candidates:
+            pr, pg, pb = preset
+            ph, ps, _pv = colorsys.rgb_to_hsv(pr / 255.0, pg / 255.0, pb / 255.0)
+            hue_delta = abs(hue - ph)
+            hue_delta = min(hue_delta, 1.0 - hue_delta)
+            sat_delta = abs(saturation - ps)
+            score = hue_delta * hue_delta + 0.015 * sat_delta * sat_delta
+            if score < best_score:
+                best_score = score
+                best = preset
 
-    # Muted, dark clothing/object colours should stay identifiable rather than
-    # disappearing into the background.  Keep the chosen preset at full power.
-    if saturation < 0.35 and value < 0.65:
+    # Genuine olive objects (e.g. an olive jacket) stay identifiable at Olive's
+    # natural dark level rather than dimming away, unless the scene is near-black.
+    if best == _OLIVE_PRESET and 0.30 <= value < 0.65:
         return best
 
     if not _is_muddy_colour(color):

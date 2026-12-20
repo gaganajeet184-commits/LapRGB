@@ -90,6 +90,44 @@ def main() -> int:
         raise AssertionError("coloured subject was treated as black/white")
     assert_rgb(engine._sample(coloured)[0], (255, 96, 0), "coloured dark scene")
 
+    # Dark stormy ship / grey-blue and warm-brown scenes must never collapse
+    # into Olive (85, 107, 47).
+    olive = (85, 107, 47)
+    for label, rgb in (
+        ("stormy grey-blue", (58, 72, 82)),
+        ("dark teal-grey", (50, 70, 68)),
+        ("foggy warm-grey", (105, 98, 84)),
+        ("misty sepia", (110, 92, 68)),
+        ("sunlit ochre", (120, 105, 70)),
+        ("muted grey-green", (75, 98, 70)),
+    ):
+        snapped = _nearest_keyboard_colour(rgb)
+        if snapped == olive:
+            raise AssertionError(f"{label} {rgb} falsely mapped to Olive")
+
+    storm = np.full((90, 160, 3), (48, 58, 66), dtype=np.uint8)
+    storm[:45, :] = (78, 86, 92)
+    storm[50:80, 50:110] = (34, 40, 44)
+    storm_result = engine._sample(storm)[0]
+    if storm_result == olive:
+        raise AssertionError(f"stormy ship frame falsely mapped to Olive: {storm_result}")
+    if storm_result[2] <= storm_result[0]:
+        raise AssertionError(f"stormy ship frame lost cool blue tint: {storm_result}")
+
+    sepia = np.full((90, 160, 3), (108, 92, 68), dtype=np.uint8)
+    sepia[:35, :] = (165, 148, 120)
+    sepia[60:, :] = (72, 60, 44)
+    sepia_result = engine._sample(sepia)[0]
+    if sepia_result == olive:
+        raise AssertionError(f"warm-brown frame falsely mapped to Olive: {sepia_result}")
+    if not (sepia_result[0] >= sepia_result[1] > sepia_result[2]):
+        raise AssertionError(f"warm-brown frame lost warm balance: {sepia_result}")
+
+    # A genuine olive subject in a bright room must still select Olive.
+    jacket = np.full((90, 160, 3), 240, dtype=np.uint8)
+    jacket[25:80, 50:110] = (88, 104, 52)
+    assert_rgb(engine._sample(jacket)[0], olive, "genuine olive jacket")
+
     print("screen mapping checks passed")
     return 0
 
