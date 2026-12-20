@@ -175,6 +175,16 @@ appears black, use Audio Sync instead.
 Typing reactions preserve independent zone colours. They never interrupt Audio
 Sync or Screen Sync, and they work with the 3-zone effects.
 
+### ⌨️ Global keyboard shortcuts & gaming-safe overhead
+
+- **Global hotkeys anywhere** (even in tray mode or full-screen games) via Windows `RegisterHotKey` with zero idle CPU usage:
+  - `Ctrl+Alt+A` — Toggle Audio Sync
+  - `Ctrl+Alt+S` — Toggle Screen Sync
+  - `Ctrl+Alt+Space` — Cycle solid colours in order
+  - `Ctrl+Alt+Z` — Cycle patterns / effects in order
+  - Customisable, clearable, and resettable in **Settings → Keyboard shortcuts** (hardware `Fn` is handled in laptop EC firmware and not sent to Windows, so defaults use `Ctrl+Alt`).
+- **Gaming / low-overhead mode** (enabled by default): runs LapRGB at below-normal Windows priority so games keep full CPU scheduling, trims unused working-set RAM in the tray, and backs off idle/background loops so lighting never steals frame time.
+
 ### 🔗 Devices page: every light in one place
 
 The **Devices** page is the central hardware view. It merges the laptop

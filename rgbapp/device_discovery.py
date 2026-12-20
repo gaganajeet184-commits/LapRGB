@@ -33,6 +33,7 @@ except Exception:  # pragma: no cover - depends on the installed build
     _hid = None
 
 _SCAN_INTERVAL = 20.0
+_BACKGROUND_SCAN_INTERVAL = 180.0
 _HID_LAMP_ARRAY_PAGE = 0x59
 
 _RGB_PATTERN = re.compile(
@@ -608,6 +609,16 @@ class DeviceDiscovery:
         self._last_error = ""
         self._scan_requested = True
         self._last_scan = 0.0
+        self._background = False
+
+    def set_background_mode(self, background: bool) -> None:
+        """Throttle periodic PnP/HID polling while hidden in the tray."""
+        bg = bool(background)
+        with self._lock:
+            changed = self._background != bg
+            self._background = bg
+        if changed and not bg:
+            self._wake.set()
 
     def start(self) -> None:
         if self._thread is not None and self._thread.is_alive():
@@ -677,12 +688,21 @@ class DeviceDiscovery:
         while not self._stop.is_set():
             now = time.monotonic()
             with self._lock:
-                should_scan = self._scan_requested or now - self._last_scan >= _SCAN_INTERVAL
+                interval = (
+                    _BACKGROUND_SCAN_INTERVAL if self._background else _SCAN_INTERVAL
+                )
+                should_scan = self._scan_requested or now - self._last_scan >= interval
             if should_scan:
                 self._scan()
-                wait = _SCAN_INTERVAL
+                with self._lock:
+                    interval = (
+                        _BACKGROUND_SCAN_INTERVAL
+                        if self._background
+                        else _SCAN_INTERVAL
+                    )
+                wait = interval
             else:
-                wait = max(1.0, _SCAN_INTERVAL - (now - self._last_scan))
+                wait = max(1.0, interval - (now - self._last_scan))
             self._wake.wait(wait)
             self._wake.clear()
         log.info("Device discovery thread stopped")

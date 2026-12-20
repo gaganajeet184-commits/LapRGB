@@ -98,7 +98,7 @@ def test_settings_defaults() -> None:
     assert "colourwave" in settings.tray_effects
     assert settings.direct_rgb_sync is True
     assert settings.direct_rgb_brightness == 100
-    assert settings.schema == 6
+    assert settings.schema == 7
     settings.tray_effects = ["colourwave", "not-an-effect", "breathe", "breathe"]
     settings.direct_rgb_brightness = 250
     settings.openrgb_disabled_devices = ["Fan::1", "Fan::1", "  ", "Strip::2"]

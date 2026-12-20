@@ -1,9 +1,16 @@
 # 📝 Changelog
 
-## Unreleased
+## 2.3.0 - 20 December 2026
 
 ### ✨ Added
 
+- **Global keyboard shortcuts** in **Settings → Keyboard shortcuts** (`RegisterHotKey` with 0% idle CPU and no keystroke hooking):
+  - `Ctrl+Alt+A` — Toggle Audio Sync
+  - `Ctrl+Alt+S` — Toggle Screen Sync
+  - `Ctrl+Alt+Space` — Cycle solid preset colours in order
+  - `Ctrl+Alt+Z` — Cycle patterns / effects in order
+  - Every shortcut can be rebound, cleared, or reset to defaults (note: Windows does not expose the laptop hardware `Fn` key to apps, so defaults use `Ctrl+Alt`).
+- **Gaming / low-overhead mode** (on by default in **Settings → Startup & window**): sets `BELOW_NORMAL` process priority so games always get CPU first, trims unused working-set RAM after startup and when hiding to the tray, throttles static-colour loop wakeups to 2 Hz, and backs off background PnP/HID device scans to 180 seconds while hidden in the tray.
 - **Devices page** for the laptop keyboard and every reachable RGB/peripheral
   type: auto-detected Windows PnP/HID LampArray devices, direct controllers,
   OpenRGB hardware and the optional Bluetooth strip in one card grid. Includes

@@ -765,7 +765,7 @@ class BleStripSync:
                     self._set_status(
                         "needs_device", "Choose a Bluetooth LED strip in Settings."
                     )
-                await asyncio.sleep(0.25)
+                await asyncio.sleep(1.0)
                 continue
             if self._force_reconnect:
                 self._force_reconnect = False

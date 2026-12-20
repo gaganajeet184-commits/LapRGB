@@ -86,8 +86,16 @@ from .openrgb_sync import (
     package_available as openrgb_package_available,
     test_connection as test_openrgb_connection,
 )
+from .performance import apply_gaming_priority, trim_working_set
 from .screen import ScreenEngine
 from .settings import SettingsStore
+from .shortcuts import (
+    DEFAULT_SHORTCUTS,
+    SHORTCUT_ACTIONS,
+    GlobalShortcutManager,
+    normalise_shortcut,
+    shortcut_from_tk_event,
+)
 from .startup import apply_startup, sync_existing_startup
 from .tray import TrayIcon
 
@@ -531,6 +539,11 @@ class RGBApp:
         self.ble_sync = BleStripSync(self.settings)
         self.direct_rgb_sync = DirectRGBSync(self.settings)
         self.device_discovery = DeviceDiscovery()
+        self.shortcuts = GlobalShortcutManager(self._on_global_shortcut)
+        self._shortcut_capture_action: str | None = None
+        self._shortcut_capture_window: tk.Toplevel | None = None
+        self._shortcut_value_labels: dict[str, tk.Label] = {}
+        self._shortcut_status_labels: dict[str, tk.Label] = {}
         self.effects.set_external_sync(self._external_sync)
         self._tray_effect_vars: dict[str, tk.BooleanVar] = {}
         self._tray_effects_window: tk.Toplevel | None = None
@@ -4281,6 +4294,102 @@ class RGBApp:
             startup, "Turn the keyboard backlight off when the app exits",
             self.power_exit_var, self._on_behavior_check
         ).pack(fill="x")
+        self.low_overhead_var = tk.BooleanVar(
+            value=bool(getattr(self.settings, "low_overhead_mode", True))
+        )
+        self._check(
+            startup,
+            "Gaming / low-overhead mode (below-normal CPU priority & RAM trim in tray)",
+            self.low_overhead_var,
+            self._on_low_overhead_toggle,
+        ).pack(fill="x")
+
+        shortcuts_outer, shortcuts_card = self._card(inner, fill="x", pady=(0, 10))
+        self._card_title(
+            shortcuts_card,
+            "Keyboard shortcuts",
+            "Global shortcuts work anytime while the app is open, even in tray mode or games. "
+            "Windows does not expose the laptop hardware Fn key to apps, so the defaults use "
+            "Ctrl+Alt with A, S, Space and Z — click Change to bind any shortcut you like.",
+        )
+        self.shortcuts_enabled_var = tk.BooleanVar(
+            value=bool(getattr(self.settings, "shortcuts_enabled", True))
+        )
+        self._check(
+            shortcuts_card,
+            "Enable global keyboard shortcuts",
+            self.shortcuts_enabled_var,
+            self._on_shortcuts_toggle,
+        ).pack(fill="x", pady=(0, 6))
+        self._shortcut_value_labels = {}
+        self._shortcut_status_labels = {}
+        for action_id, action_label, _default_combo in SHORTCUT_ACTIONS:
+            srow = tk.Frame(shortcuts_card, bg=CARD)
+            srow.pack(fill="x", pady=3)
+            tk.Label(
+                srow,
+                text=action_label,
+                bg=CARD,
+                fg=TEXT,
+                font=(FONT, 9),
+                width=30,
+                anchor="w",
+            ).pack(side="left")
+            combo_lbl = tk.Label(
+                srow,
+                text=self.settings.shortcuts.get(action_id) or "Not set",
+                bg=BG_ALT,
+                fg=ACCENT,
+                font=(FONT_MONO, 9),
+                width=16,
+                padx=8,
+                pady=3,
+                anchor="center",
+                highlightthickness=1,
+                highlightbackground=BORDER,
+            )
+            combo_lbl.pack(side="left", padx=(4, 6))
+            self._shortcut_value_labels[action_id] = combo_lbl
+            self._button(
+                srow,
+                "Change",
+                lambda a=action_id: self._open_shortcut_capture(a),
+                "secondary",
+            ).pack(side="left")
+            self._button(
+                srow,
+                "Clear",
+                lambda a=action_id: self._clear_shortcut(a),
+                "ghost",
+            ).pack(side="left", padx=(4, 0))
+            st_lbl = tk.Label(
+                srow,
+                text="",
+                bg=CARD,
+                fg=MUTED,
+                font=(FONT, 8),
+                anchor="w",
+            )
+            st_lbl.pack(side="left", padx=(8, 0), fill="x", expand=True)
+            self._shortcut_status_labels[action_id] = st_lbl
+
+        shortcuts_btn_row = tk.Frame(shortcuts_card, bg=CARD)
+        shortcuts_btn_row.pack(fill="x", pady=(8, 0))
+        self._button(
+            shortcuts_btn_row,
+            "Reset default shortcuts",
+            self._reset_shortcuts,
+            "secondary",
+        ).pack(side="left")
+        tk.Label(
+            shortcuts_btn_row,
+            text="Defaults: Ctrl+Alt+A (Audio), Ctrl+Alt+S (Screen), Ctrl+Alt+Space (Next colour), Ctrl+Alt+Z (Next pattern).",
+            bg=CARD,
+            fg=DIM,
+            font=(FONT, 8),
+            anchor="w",
+        ).pack(side="left", padx=(10, 0), fill="x", expand=True)
+        self._refresh_shortcut_rows()
 
         layout_outer, layout_card = self._card(inner, fill="x", pady=(0, 10))
         self._card_title(
@@ -4901,6 +5010,231 @@ class RGBApp:
         self.settings.restore_last_mode = bool(self.restore_mode_var.get())
         self.settings.power_off_on_exit = bool(self.power_exit_var.get())
         self._schedule_save()
+
+    def _on_low_overhead_toggle(self) -> None:
+        enabled = bool(self.low_overhead_var.get())
+        self.settings.low_overhead_mode = enabled
+        apply_gaming_priority(enabled)
+        if enabled:
+            trim_working_set()
+        self._schedule_save()
+        self._set_status(
+            "Gaming / low-overhead mode on" if enabled else "Normal CPU priority",
+            SUCCESS if enabled else MUTED,
+        )
+
+    # ------------------------------------------------------------------
+    # Global keyboard shortcuts
+    # ------------------------------------------------------------------
+    def _on_shortcuts_toggle(self) -> None:
+        enabled = bool(self.shortcuts_enabled_var.get())
+        self.settings.shortcuts_enabled = enabled
+        self.shortcuts.update_bindings(self.settings.shortcuts, enabled=enabled)
+        self._schedule_save()
+        self.root.after(80, self._refresh_shortcut_rows)
+        self._set_status(
+            "Global shortcuts enabled" if enabled else "Global shortcuts disabled",
+            ACCENT if enabled else MUTED,
+        )
+
+    def _refresh_shortcut_rows(self) -> None:
+        statuses = self.shortcuts.statuses()
+        enabled = bool(getattr(self.settings, "shortcuts_enabled", True))
+        for action_id, _label, _default in SHORTCUT_ACTIONS:
+            combo = self.settings.shortcuts.get(action_id, "")
+            val_lbl = self._shortcut_value_labels.get(action_id)
+            if val_lbl is not None:
+                val_lbl.configure(
+                    text=combo or "Not set",
+                    fg=ACCENT if (combo and enabled) else DIM,
+                )
+            st_lbl = self._shortcut_status_labels.get(action_id)
+            if st_lbl is None:
+                continue
+            state = statuses.get(action_id, "idle")
+            if not enabled:
+                st_lbl.configure(text="Disabled", fg=DIM)
+            elif not combo:
+                st_lbl.configure(text="Unassigned", fg=DIM)
+            elif state == "active":
+                st_lbl.configure(text="Active", fg=SUCCESS)
+            elif state == "conflict":
+                st_lbl.configure(text="In use by another app / duplicate", fg=WARNING)
+            elif state == "invalid":
+                st_lbl.configure(text="Invalid shortcut", fg=DANGER)
+            else:
+                st_lbl.configure(text="Ready", fg=MUTED)
+
+    def _open_shortcut_capture(self, action_id: str) -> None:
+        if self._shortcut_capture_window is not None:
+            try:
+                self._shortcut_capture_window.destroy()
+            except Exception:
+                pass
+            self._shortcut_capture_window = None
+        action_label = next(
+            (label for aid, label, _d in SHORTCUT_ACTIONS if aid == action_id),
+            action_id,
+        )
+        win = tk.Toplevel(self.root)
+        self._shortcut_capture_window = win
+        win.title("Set keyboard shortcut")
+        win.configure(bg=CARD)
+        win.resizable(False, False)
+        win.transient(self.root)
+        win.grab_set()
+
+        frame = tk.Frame(win, bg=CARD, padx=22, pady=18)
+        frame.pack(fill="both", expand=True)
+        tk.Label(
+            frame,
+            text=action_label,
+            bg=CARD,
+            fg=TEXT,
+            font=(FONT_SEMI, 12),
+        ).pack(anchor="w")
+        tk.Label(
+            frame,
+            text=(
+                "Press the new shortcut combination now (for example Ctrl+Alt+A or F9).\n"
+                "Must include Ctrl, Alt, Win, or a function key (F1–F24).\n"
+                "Press Esc alone to cancel."
+            ),
+            bg=CARD,
+            fg=MUTED,
+            font=(FONT, 9),
+            justify="left",
+        ).pack(anchor="w", pady=(6, 10))
+        feedback = tk.Label(
+            frame,
+            text="Waiting for key press…",
+            bg=BG_ALT,
+            fg=ACCENT,
+            font=(FONT_MONO, 10),
+            padx=12,
+            pady=8,
+            highlightthickness=1,
+            highlightbackground=BORDER,
+        )
+        feedback.pack(fill="x")
+
+        def close_capture() -> None:
+            self._shortcut_capture_window = None
+            try:
+                win.grab_release()
+            except Exception:
+                pass
+            try:
+                win.destroy()
+            except Exception:
+                pass
+
+        def on_key(event: Any) -> str:
+            keysym = str(getattr(event, "keysym", "") or "")
+            state = int(getattr(event, "state", 0) or 0)
+            if keysym == "Escape" and not (state & (0x0004 | 0x0008 | 0x20000 | 0x0040 | 0x40000)):
+                close_capture()
+                return "break"
+            combo = shortcut_from_tk_event(event)
+            if combo is None:
+                feedback.configure(
+                    text="Include Ctrl, Alt, Win, or use F1–F24.",
+                    fg=WARNING,
+                )
+                return "break"
+            self._apply_shortcut_binding(action_id, combo)
+            close_capture()
+            return "break"
+
+        win.bind("<KeyPress>", on_key)
+        win.protocol("WM_DELETE_WINDOW", close_capture)
+        self._button(frame, "Cancel", close_capture, "ghost").pack(
+            anchor="e", pady=(10, 0)
+        )
+        win.update_idletasks()
+        x = self.root.winfo_rootx() + max(0, (self.root.winfo_width() - win.winfo_width()) // 2)
+        y = self.root.winfo_rooty() + max(0, (self.root.winfo_height() - win.winfo_height()) // 2)
+        win.geometry(f"+{x}+{y}")
+        win.focus_force()
+
+    def _apply_shortcut_binding(self, action_id: str, combo: str) -> None:
+        canonical = normalise_shortcut(combo)
+        if not canonical:
+            return
+        for other_id, existing in list(self.settings.shortcuts.items()):
+            if other_id != action_id and existing == canonical:
+                self.settings.shortcuts[other_id] = ""
+        self.settings.shortcuts[action_id] = canonical
+        self.shortcuts.update_bindings(
+            self.settings.shortcuts, enabled=self.settings.shortcuts_enabled
+        )
+        self._schedule_save()
+        self.root.after(80, self._refresh_shortcut_rows)
+        self._set_status(f"Shortcut set: {canonical}", ACCENT)
+
+    def _clear_shortcut(self, action_id: str) -> None:
+        self.settings.shortcuts[action_id] = ""
+        self.shortcuts.update_bindings(
+            self.settings.shortcuts, enabled=self.settings.shortcuts_enabled
+        )
+        self._schedule_save()
+        self.root.after(80, self._refresh_shortcut_rows)
+
+    def _reset_shortcuts(self) -> None:
+        self.settings.shortcuts = dict(DEFAULT_SHORTCUTS)
+        self.shortcuts.update_bindings(
+            self.settings.shortcuts, enabled=self.settings.shortcuts_enabled
+        )
+        self._schedule_save()
+        self.root.after(80, self._refresh_shortcut_rows)
+        self._set_status("Default shortcuts restored", ACCENT)
+
+    def _on_global_shortcut(self, action_id: str) -> None:
+        if self._closing:
+            return
+        self._ui_queue.put(lambda aid=action_id: self._handle_shortcut(aid))
+
+    def _handle_shortcut(self, action_id: str) -> None:
+        if self._closing:
+            return
+        snap = self.effects.snapshot()
+        current_mode = str(snap.get("mode", self.settings.last_mode))
+        if action_id == "audio_sync":
+            if current_mode == "audio":
+                self._start_solid(announce=False)
+            else:
+                self._start_audio(announce=False)
+            return
+        if action_id == "screen_sync":
+            if current_mode == "screen":
+                self._start_solid(announce=False)
+            else:
+                self._start_screen(announce=False)
+            return
+        if action_id == "next_solid":
+            palette = [rgb for _name, rgb in PRESETS]
+            current = tuple(self._solid_rgb)
+            if current_mode == "solid" and current in palette:
+                idx = (palette.index(current) + 1) % len(palette)
+            else:
+                idx = 0
+            next_name, next_rgb = PRESETS[idx]
+            self._start_solid(next_rgb, announce=False)
+            self._set_status(f"Solid · {next_name}", SUCCESS)
+            return
+        if action_id == "next_effect":
+            catalog = list(EFFECTS)
+            if ZONE_EDITION:
+                catalog += list(ZONE_EFFECTS)
+            effect_ids = [str(item["id"]) for item in catalog]
+            if not effect_ids:
+                return
+            current_fx = str(snap.get("effect_id") or self.settings.last_effect or "")
+            if current_mode == "effect" and current_fx in effect_ids:
+                idx = (effect_ids.index(current_fx) + 1) % len(effect_ids)
+            else:
+                idx = 0
+            self._start_effect(effect_ids[idx], announce=False)
 
     def _on_idle_check(self) -> None:
         self.settings.idle_dim_enabled = bool(self.idle_dim_var.get())
@@ -5876,6 +6210,11 @@ class RGBApp:
         if not tray_ok:
             self.hide_button.configure(text="Minimize")
         self.hooks.start(typing_hook=True)
+        self.shortcuts.start(
+            self.settings.shortcuts,
+            enabled=bool(getattr(self.settings, "shortcuts_enabled", True)),
+        )
+        self.root.after(150, self._refresh_shortcut_rows)
         self.audio.set_noise_gate(self.settings.audio_noise_gate)
         self.audio.set_beat_threshold(self.settings.audio_beat_threshold)
         if self.settings.start_with_windows and getattr(sys, "frozen", False):
@@ -5925,9 +6264,14 @@ class RGBApp:
             if tray_ok:
                 self._save_geometry()
                 self.root.withdraw()
+                self.device_discovery.set_background_mode(True)
+                if getattr(self.settings, "low_overhead_mode", True):
+                    self.root.after(1500, trim_working_set)
             else:
                 self.root.deiconify()
                 self.root.iconify()
+        elif getattr(self.settings, "low_overhead_mode", True):
+            self.root.after(2000, trim_working_set)
 
         if self.settings.check_updates:
             self.root.after(3000, lambda: self._check_updates(silent=True))
@@ -6180,6 +6524,9 @@ class RGBApp:
             self._save_geometry()
             self._save_now()
             self.root.withdraw()
+            self.device_discovery.set_background_mode(True)
+            if getattr(self.settings, "low_overhead_mode", True):
+                trim_working_set()
             self._set_status("Running in tray", SUCCESS)
         else:
             self.root.iconify()
@@ -6191,6 +6538,9 @@ class RGBApp:
             self._save_geometry()
             self._save_now()
             self.root.withdraw()
+            self.device_discovery.set_background_mode(True)
+            if getattr(self.settings, "low_overhead_mode", True):
+                trim_working_set()
             self._set_status("Running in tray", SUCCESS)
             return
         # If the tray is unavailable, keep the process alive and minimize so
@@ -6251,6 +6601,10 @@ class RGBApp:
         except Exception:
             log.exception("Error stopping hooks")
         try:
+            self.shortcuts.stop()
+        except Exception:
+            log.exception("Error stopping global shortcuts")
+        try:
             self.tray.stop()
         except Exception:
             log.exception("Error stopping tray")
@@ -6299,6 +6653,7 @@ class RGBApp:
         if self._closing:
             return
         if action == "show":
+            self.device_discovery.set_background_mode(False)
             self.root.deiconify()
             self.root.lift()
             try:
@@ -6328,6 +6683,7 @@ class RGBApp:
         elif action == "power_off":
             self._power_off()
         elif action == "tray_effects":
+            self.device_discovery.set_background_mode(False)
             self.root.deiconify()
             self.root.lift()
             try:

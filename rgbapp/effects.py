@@ -512,6 +512,7 @@ class EffectEngine:
 
         self._lock = threading.RLock()
         self._running = False
+        self._wake = threading.Event()
         self._thread: threading.Thread | None = None
         self._mode = "off"              # solid | effect | audio | screen | off
         self._effect_id = "breathe"
@@ -654,6 +655,7 @@ class EffectEngine:
             was_running = self._running
             self._running = False
             self._mode = "off"
+        self._wake.set()
         if was_running:
             log.info("Effect engine stopped")
         thread = self._thread
@@ -683,6 +685,7 @@ class EffectEngine:
         """Re-apply the current frame (used after a brightness/colour change)."""
         self._last_sent = (-1, -1, -1)
         self._last_zones = None
+        self._wake.set()
 
     def set_brightness(self, value: int) -> None:
         self.settings.brightness = max(0, min(100, int(value)))
@@ -705,8 +708,10 @@ class EffectEngine:
     def _ensure_thread(self) -> None:
         if self._thread and self._thread.is_alive():
             self._running = True
+            self._wake.set()
             return
         self._running = True
+        self._wake.clear()
         self._thread = threading.Thread(target=self._loop, name="EffectEngine", daemon=True)
         self._thread.start()
 
@@ -720,7 +725,8 @@ class EffectEngine:
                 self._push(color, zones)
             except Exception:
                 log.exception("Effect render failed")
-                time.sleep(0.25)
+                self._wake.wait(0.25)
+                self._wake.clear()
 
             self._fps_frames += 1
             if now - self._fps_time >= 1.0:
@@ -728,12 +734,22 @@ class EffectEngine:
                 self._fps_frames = 0
                 self._fps_time = now
 
-            dynamic = self._mode in {"effect", "audio", "screen"}
-            target_fps = 30.0 if dynamic else 5.0
+            transitioning = (now - self._transition_start) < (self._transition_duration + 0.05)
+            dynamic = self._mode in {"effect", "audio", "screen"} or transitioning
+            if dynamic:
+                target_fps = 30.0
+            elif self.settings.typing_mode != "off" and (
+                self.hooks is not None and self.hooks.typing_age() <= 2.0
+            ):
+                target_fps = 5.0
+            else:
+                target_fps = 2.0
             next_tick += 1.0 / target_fps
             sleep = next_tick - time.perf_counter()
             if sleep > 0:
-                time.sleep(sleep)
+                if self._wake.wait(sleep):
+                    self._wake.clear()
+                    next_tick = time.perf_counter()
             elif sleep < -0.5:
                 next_tick = time.perf_counter()
         log.info("Effect thread stopped")

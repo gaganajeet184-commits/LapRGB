@@ -43,6 +43,7 @@ from rgbapp.constants import (
 from rgbapp.hooks import Hooks
 from rgbapp.keyboard import KeyboardController
 from rgbapp.log import get_logger, install_excepthooks, setup_logging
+from rgbapp.performance import apply_gaming_priority, trim_working_set
 from rgbapp.screen import ScreenEngine
 from rgbapp.settings import SettingsStore
 
@@ -213,6 +214,7 @@ def main(argv: list[str] | None = None) -> int:
         splash = None if args.minimized else _make_splash(root)
         try:
             store = SettingsStore()
+            apply_gaming_priority(bool(getattr(store.settings, "low_overhead_mode", True)))
             keyboard = KeyboardController(
                 store.settings,
                 force_mode=args.engine,

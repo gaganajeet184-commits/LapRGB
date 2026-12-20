@@ -18,6 +18,7 @@ from .constants import (
     ZONE_EFFECT_BY_ID,
 )
 from .log import get_logger
+from .shortcuts import DEFAULT_SHORTCUTS, normalise_shortcuts
 
 log = get_logger("settings")
 
@@ -110,6 +111,15 @@ class Settings:
     ble_strip_name: str = ""
     ble_strip_protocol: str = "auto"   # auto | triones | elk
 
+    # Global keyboard shortcuts
+    shortcuts_enabled: bool = True
+    shortcuts: dict[str, str] = field(
+        default_factory=lambda: dict(DEFAULT_SHORTCUTS)
+    )
+
+    # Gaming / low-overhead mode
+    low_overhead_mode: bool = True
+
     # Support prompt.  Kept deliberately quiet: no first-run popup, no
     # repeated nagging, and a permanent opt-out.
     support_prompt_launches: int = 0
@@ -117,13 +127,13 @@ class Settings:
     support_prompt_disabled: bool = False
 
     # Internal
-    schema: int = 6
+    schema: int = 7
 
     def __post_init__(self) -> None:
         self.normalise()
 
     def normalise(self) -> None:
-        self.schema = 6
+        self.schema = 7
         self.solid_color = _clamp_rgb(self.solid_color)
         self.zone_colors = _clamp_zone_colors(self.zone_colors)
         self.brightness = _clamp_int(self.brightness, 0, 100, 100)
@@ -209,6 +219,9 @@ class Settings:
         self.ble_strip_name = str(self.ble_strip_name or "").strip()
         if self.ble_strip_protocol not in {"auto", "triones", "elk"}:
             self.ble_strip_protocol = "auto"
+        self.shortcuts_enabled = bool(getattr(self, "shortcuts_enabled", True))
+        self.shortcuts = normalise_shortcuts(getattr(self, "shortcuts", None))
+        self.low_overhead_mode = bool(getattr(self, "low_overhead_mode", True))
         allowed_modes = {"solid", "effect", "audio", "screen", "off", "zones"}
         if self.last_mode not in allowed_modes:
             self.last_mode = "solid"
