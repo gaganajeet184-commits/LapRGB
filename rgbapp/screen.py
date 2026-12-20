@@ -448,14 +448,16 @@ def _pick_colour_bin(
     hue = (hue / 6.0) % 1.0
 
     if weighted:
-        hb = np.clip((hue * 36.0).astype(np.int32), 0, 35)
-        sb = np.clip((sat * 4.0).astype(np.int32), 0, 3)
-        vb = np.clip((value * 4.0).astype(np.int32), 0, 3)
-        keys = hb * 16 + sb * 4 + vb
-        weights = (sat * sat) * (value * value)
-        scores = np.bincount(keys, weights=weights, minlength=36 * 16)
+        # Group by 24 hue bins (15 degrees) so a textured/shaded region like a
+        # forest, jacket or acrylic panel stays together instead of splitting
+        # across 16 saturation/value sub-bins.  Use moderate salience weighting
+        # (sat * sqrt(value)) so vivid regions beat dull tints without letting
+        # tiny neon UI icons hijack a large forest-green or deep-red area.
+        hb = np.clip((hue * 24.0).astype(np.int32), 0, 23)
+        weights = sat * np.sqrt(np.maximum(value, 0.0))
+        scores = np.bincount(hb, weights=weights, minlength=24)
         top = int(np.argmax(scores))
-        selected = pix[keys == top]
+        selected = pix[hb == top]
     else:
         # 24 hue bins (15 degrees) keep one jacket/object from splitting across
         # neighbouring bins.  Count pixels, not salience: in a mostly white
@@ -604,24 +606,16 @@ def _dominant_color(pixels: np.ndarray) -> tuple[int, int, int]:
         + flat[:, 2].astype(np.int32) * 114
     )
 
-    # Integer equivalents of the old float thresholds:
-    #   saturation >= 0.55 -> delta * 100 >= mx * 55
-    #   value      >= 0.45 -> mx >= 115
-    #   luma > 20 / < 245 -> 20000 / 245000
+    # Integer equivalents of the salience thresholds:
+    #   saturation >= 0.48 -> delta * 100 >= mx * 48
+    #   value      >= 0.28 -> mx >= 72  (keeps forest/matrix green & deep red)
+    #   luma > 22 / < 245  -> 22000 / 245000
     vivid = (
-        (delta.astype(np.int32) * 100 >= mx.astype(np.int32) * 55)
-        & (mx >= 115)
-        & (luma > 20_000)
+        (delta.astype(np.int32) * 100 >= mx.astype(np.int32) * 48)
+        & (mx >= 72)
+        & (luma > 22_000)
         & (luma < 245_000)
     )
-    vivid_min = max(64, int(total * 0.005))
-    if int(vivid.sum()) >= vivid_min:
-        picked = _pick_colour_bin(flat, vivid, weighted=True)
-        if picked is not None:
-            return picked
-
-    # Tier 2: no large bright colour.  Choose the largest muted chromatic
-    # object, but reject near-white walls and near-black shadows.
     notable = (
         (delta.astype(np.int32) * 100 >= mx.astype(np.int32) * 18)
         & (mx >= 39)
@@ -629,8 +623,26 @@ def _dominant_color(pixels: np.ndarray) -> tuple[int, int, int]:
         & (luma > 15_000)
         & (luma < 245_000)
     )
+    vivid_count = int(vivid.sum())
+    notable_count = int(notable.sum())
+    vivid_min = max(64, int(total * 0.015))
     notable_min = max(32, int(total * 0.01))
-    if int(notable.sum()) >= notable_min:
+
+    # If vivid colours cover only a tiny sliver (< 4% of the screen, such as
+    # small desktop/taskbar icons) while a muted colour covers a large area
+    # (>= 12% and >= 4x the vivid pixels), prefer the large screen colour.
+    prefer_notable = (
+        vivid_count < int(total * 0.04)
+        and notable_count >= max(int(total * 0.12), vivid_count * 4)
+    )
+    if not prefer_notable and vivid_count >= vivid_min:
+        picked = _pick_colour_bin(flat, vivid, weighted=True)
+        if picked is not None:
+            return picked
+
+    # Tier 2: no large bright colour.  Choose the largest muted chromatic
+    # object, but reject near-white walls and near-black shadows.
+    if notable_count >= notable_min:
         picked = _pick_colour_bin(flat, notable, weighted=False)
         if picked is not None:
             return picked

@@ -128,6 +128,34 @@ def main() -> int:
     jacket[25:80, 50:110] = (88, 104, 52)
     assert_rgb(engine._sample(jacket)[0], olive, "genuine olive jacket")
 
+    # Forest / matrix green desktop UI (e.g. Windows Start Menu + browser bar)
+    # on a white page with small bright blue app/taskbar icons must stay
+    # green instead of letting the small blue icons hijack Screen Sync.
+    rng = np.random.default_rng(7)
+    green_ui = np.full((90, 160, 3), (255, 255, 255), dtype=np.uint8)
+    green_ui[0:8, :] = (26, 52, 36)
+    green_ui[1:4, 48:78] = (46, 175, 118)
+    noise = rng.integers(-6, 7, size=(74, 64, 3))
+    green_ui[8:82, 48:112] = np.clip(
+        np.array((30, 110, 62), dtype=np.int16) + noise, 0, 255
+    ).astype(np.uint8)
+    green_ui[22:26, 54:58] = (0, 130, 235)
+    green_ui[22:26, 64:68] = (24, 90, 210)
+    green_ui[36:40, 74:78] = (0, 120, 215)
+    green_ui[84:88, 58:62] = (0, 165, 255)
+    green_ui[84:88, 70:74] = (20, 150, 245)
+    green_result = engine._sample(green_ui)[0]
+    if not (green_result[1] > green_result[2] and green_result[1] > green_result[0]):
+        raise AssertionError(f"forest-green UI falsely mapped away from green: {green_result}")
+
+    # Muted forest green (~12%+ of screen) with <2% bright blue icons must
+    # also stay green.
+    muted_ui = green_ui.copy()
+    muted_ui[8:82, 48:112] = (46, 92, 66)
+    muted_result = engine._sample(muted_ui)[0]
+    if not (muted_result[1] > muted_result[2] and muted_result[1] > muted_result[0]):
+        raise AssertionError(f"muted-green UI falsely mapped away from green: {muted_result}")
+
     print("screen mapping checks passed")
     return 0
 

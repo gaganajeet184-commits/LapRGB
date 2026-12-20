@@ -1,5 +1,11 @@
 # 📝 Changelog
 
+## 2.3.1 - 20 December 2026
+
+### 🐛 Fixed
+
+- **Screen Sync green/dominant accuracy:** lowered the vivid brightness floor (`mx >= 72`), grouped vivid hue scoring into 24 whole-hue bins with balanced `sat * sqrt(value)` weights, and prevented tiny `<4%` bright UI/taskbar icons (such as Edge/Word/PowerShell icons) from hijacking a large forest-green or matrix-green UI/scene into blue.
+
 ## 2.3.0 - 20 December 2026
 
 ### ✨ Added
