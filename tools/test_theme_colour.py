@@ -48,12 +48,30 @@ def test_parse_registry_values() -> None:
     assert theme._parse_triplet("25 40 80") == (25, 40, 80)
     assert theme._parse_triplet("1, 2, 3") == (1, 2, 3)
     assert theme._parse_triplet("nope") is None
+    # AccentPalette slot 3 is the real Windows accent; slot 1 is Light2.
+    palette = bytes([0x99, 0xEB, 0xFF, 0, 0x4C, 0xC2, 0xFF, 0, 0x00, 0x91, 0xF8, 0, 0x00, 0x78, 0xD4, 0, 0x00, 0x67, 0xC0, 0, 0x00, 0x3E, 0x92, 0, 0x00, 0x1A, 0x68, 0, 0x88, 0x17, 0x98, 0])
+    assert theme._parse_accent_palette(palette) == (0, 120, 212)
+    assert theme._parse_accent_palette(palette[:14]) is None
+    assert theme._parse_accent_palette(palette[:12] + bytes(20)) is None
+    assert theme._parse_accent_palette(None) is None
     assert theme._is_neutral((255, 255, 255))
     assert theme._is_neutral((10, 10, 12))
+    # Washed-out grey-blues and pastels must not override the Windows accent.
+    assert theme._is_neutral((91, 107, 115))
+    assert theme._is_neutral((230, 205, 218))
     assert not theme._is_neutral((255, 0, 0))
     # Grey stays grey; a dark accent is lifted so it is visible on LEDs.
     assert theme._vivid((128, 128, 128)) == (128, 128, 128)
     assert max(theme._vivid((25, 40, 80))) >= 120
+    # A pastel/low-chroma wallpaper shade stays muted by default, while a
+    # trusted soft system accent can be lifted cleanly.
+    assert theme._vivid((91, 107, 115)) == (91, 107, 115)
+    assert theme._vivid(
+        (106, 116, 143),
+        min_saturation=0.55,
+        min_value=0.72,
+        min_source_saturation=0.14,
+    ) != (106, 116, 143)
 
 
 def test_wallpaper_sampling_prefers_colour() -> None:
@@ -79,11 +97,24 @@ def test_wallpaper_sampling_prefers_colour() -> None:
 
 
 def test_resolution_priority() -> None:
+    # With Windows Automatic accent enabled (auto=1), the Windows theme accent
+    # comes first so the keyboard matches the theme without decoding images.
+    with mock.patch.object(
+        theme, "sample_wallpaper_colour", side_effect=lambda path: (255, 0, 0)
+    ) as sample_mock:
+        result = theme._resolve_theme_colour(
+            _info(paths=("wp",), accent=(20, 40, 200), background=(25, 40, 80), auto=1)
+        )
+    assert result.source == SOURCE_ACCENT
+    assert result.rgb == (0, 0, 255)
+    assert sample_mock.call_count == 0
+
+    # When Automatic accent is off (auto=0), a vivid wallpaper picture wins.
     with mock.patch.object(
         theme, "sample_wallpaper_colour", side_effect=lambda path: (255, 0, 0)
     ):
         result = theme._resolve_theme_colour(
-            _info(paths=("wp",), accent=(20, 40, 200), background=(25, 40, 80))
+            _info(paths=("wp",), accent=(20, 40, 200), background=(25, 40, 80), auto=0)
         )
     assert result.source == SOURCE_WALLPAPER
     assert result.rgb == (255, 0, 0)
@@ -92,15 +123,16 @@ def test_resolution_priority() -> None:
     # colour instead, and is cleaned up for the LEDs.
     with mock.patch.object(theme, "sample_wallpaper_colour", return_value=(255, 255, 255)):
         result = theme._resolve_theme_colour(
-            _info(paths=("wp",), accent=(211, 67, 77), background=(0, 0, 0))
+            _info(paths=("wp",), accent=(211, 67, 77), background=(0, 0, 0), auto=0)
         )
     assert result.source == SOURCE_ACCENT
     assert result.rgb == (255, 32, 72)
 
-    # With no readable picture, a chromatic solid desktop background wins.
+    # With Automatic accent off and no readable picture, a chromatic solid
+    # desktop background wins.
     with mock.patch.object(theme, "sample_wallpaper_colour", return_value=None):
         result = theme._resolve_theme_colour(
-            _info(paths=("missing",), accent=(211, 67, 77), background=(20, 40, 200))
+            _info(paths=("missing",), accent=(211, 67, 77), background=(20, 40, 200), auto=0)
         )
     assert result.source == SOURCE_BACKGROUND
     assert result.rgb == (0, 0, 255)
@@ -113,6 +145,76 @@ def test_resolution_priority() -> None:
         fallback = theme._resolve_theme_colour(_info())
         assert fallback.source == SOURCE_DEFAULT
         assert fallback.rgb == DEFAULT_RGB
+
+
+def test_muted_wallpaper_falls_back_to_accent() -> None:
+    # The reported cherry-blossom wallpaper sampled a washed-out grey-blue
+    # (#5B6B73) from the sky/shadow while Windows' automatic accent was blue.
+    # A muted or pastel wallpaper must fall back to the real accent colour.
+    with mock.patch.object(theme, "sample_wallpaper_colour", return_value=(91, 107, 115)):
+        result = theme._resolve_theme_colour(
+            _info(paths=("wp",), accent=(0, 120, 212), background=(0, 0, 0))
+        )
+    assert result.source == SOURCE_ACCENT
+    assert result.rgb == (0, 120, 255)
+
+    with mock.patch.object(theme, "sample_wallpaper_colour", return_value=(235, 225, 228)):
+        result = theme._resolve_theme_colour(
+            _info(paths=("wp",), accent=(0, 120, 212), background=(0, 0, 0))
+        )
+    assert result.source == SOURCE_ACCENT
+    assert result.rgb == (0, 120, 255)
+
+    # With neither a chromatic wallpaper nor a chromatic accent, keep the
+    # wallpaper's muted shade as the fallback instead of inventing a colour.
+    with mock.patch.object(theme, "sample_wallpaper_colour", return_value=(91, 107, 115)):
+        result = theme._resolve_theme_colour(
+            _info(paths=("wp",), accent=(128, 128, 128), background=(0, 0, 0))
+        )
+    assert result.source == SOURCE_WALLPAPER
+    assert result.rgb == (91, 107, 115)
+
+
+    # Even a soft system accent like steel blue (106, 116, 143) from
+    # Explorer's AccentPalette should lift cleanly to a matching LED blue
+    # instead of staying dull grey-blue when AutoColorization is enabled.
+    soft = theme._resolve_theme_colour(
+        _info(paths=("wp",), accent=(106, 116, 143), background=(0, 0, 0), auto=1)
+    )
+    assert soft.source == SOURCE_ACCENT
+    assert soft.rgb == (0, 120, 255)
+
+
+def test_theme_info_uses_accent_palette_over_stale_dwm() -> None:
+    palette = bytes([0x99, 0xEB, 0xFF, 0, 0x4C, 0xC2, 0xFF, 0, 0x00, 0x91, 0xF8, 0, 0x00, 0x78, 0xD4, 0, 0x00, 0x67, 0xC0, 0, 0x00, 0x3E, 0x92, 0, 0x00, 0x1A, 0x68, 0, 0x88, 0x17, 0x98, 0])
+    values = {
+        (theme._ACCENT_KEY, "AccentPalette"): palette,
+        (theme._ACCENT_KEY, "AccentColorMenu"): 0xFF353A40,
+        (theme._DWM_KEY, "ColorizationColor"): 0xC4403A35,
+        (theme._COLOURS_KEY, "Background"): "0 0 0",
+        (theme._DESKTOP_KEY, "AutoColorization"): 1,
+    }
+
+    def fake_read(key: str, name: str):
+        if key == theme._DESKTOP_KEY and name == "WallPaper":
+            return ""
+        if key == theme._WALLPAPERS_KEY:
+            return None
+        return values.get((key, name))
+
+    with mock.patch.object(theme, "_read_registry", side_effect=fake_read):
+        info = theme._read_theme_info()
+    assert info.accent == (0, 120, 212)
+    assert info.background == (0, 0, 0)
+    assert info.auto_accent == 1
+
+    # Without AccentPalette, a stale brown DWM ColorizationColor must not
+    # beat no usable accent; it is still the final fallback when alone.
+    values[(theme._ACCENT_KEY, "AccentPalette")] = None
+    values[(theme._ACCENT_KEY, "AccentColorMenu")] = None
+    with mock.patch.object(theme, "_read_registry", side_effect=fake_read):
+        info = theme._read_theme_info()
+    assert info.accent == (64, 58, 53)
 
 
 def test_detect_cache_and_signature_change() -> None:
@@ -210,6 +312,8 @@ def main() -> int:
     test_parse_registry_values()
     test_wallpaper_sampling_prefers_colour()
     test_resolution_priority()
+    test_muted_wallpaper_falls_back_to_accent()
+    test_theme_info_uses_accent_palette_over_stale_dwm()
     test_detect_cache_and_signature_change()
     test_enable_auto_accent_colour()
     test_settings_wallpaper_follow()

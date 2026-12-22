@@ -30,6 +30,7 @@ log = get_logger("theme_colour")
 _DESKTOP_KEY = r"Control Panel\Desktop"
 _WALLPAPERS_KEY = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Wallpapers"
 _DWM_KEY = r"Software\Microsoft\Windows\DWM"
+_ACCENT_KEY = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Accent"
 _COLOURS_KEY = r"Control Panel\Colors"
 
 #: Resolution used when sampling a wallpaper thumbnail.  Matching Screen Sync's
@@ -126,6 +127,28 @@ def _parse_accent(value: Any) -> tuple[int, int, int] | None:
     return rgb
 
 
+def _parse_accent_palette(value: Any) -> tuple[int, int, int] | None:
+    """Read the base accent colour from Explorer's 32-byte AccentPalette.
+
+    Windows stores eight RGBA entries: Light3, Light2, Light1, **Accent**,
+    Dark1, Dark2, Dark3 and one unused slot.  The fourth entry (bytes 12..14)
+    is the real system accent shown by Windows controls, whereas DWM's
+    `ColorizationColor` can stay on a stale/desaturated title-bar value.
+    """
+    if not isinstance(value, (bytes, bytearray, list, tuple)):
+        return None
+    try:
+        raw = bytes(value)
+    except (TypeError, ValueError):
+        return None
+    if len(raw) < 15:
+        return None
+    rgb = (raw[12], raw[13], raw[14])
+    if max(rgb) == 0:
+        return None
+    return rgb
+
+
 def _parse_triplet(value: Any) -> tuple[int, int, int] | None:
     """Parse the ``Colors\\Background`` value such as ``"25 40 80"``."""
     if not isinstance(value, str):
@@ -141,7 +164,22 @@ def _parse_triplet(value: Any) -> tuple[int, int, int] | None:
 
 
 def _is_neutral(rgb: tuple[int, int, int]) -> bool:
-    return max(rgb) <= 28 or max(rgb) - min(rgb) <= 16
+    """Return True for greys, near-blacks and washed-out low-chroma tints."""
+    maximum = max(rgb)
+    minimum = min(rgb)
+    if maximum <= 28:
+        return True
+    return (maximum - minimum) / maximum < 0.34
+
+
+def _is_accent_colour(rgb: tuple[int, int, int]) -> bool:
+    """Accept a real Windows accent, including intentionally soft accents.
+
+    Wallpaper pixels need stronger chroma to be a useful LED match.  Windows'
+    AccentPalette is already the user's/system-selected theme colour, so don't
+    reject a muted blue or pastel accent just because it is not vivid.
+    """
+    return max(rgb) > 28 and max(rgb) - min(rgb) > 16
 
 
 def _vivid(
@@ -149,17 +187,21 @@ def _vivid(
     *,
     min_saturation: float = 0.6,
     min_value: float = 0.68,
+    min_source_saturation: float = 0.25,
 ) -> tuple[int, int, int]:
     """Lift a dull chromatic colour to an LED-friendly saturation/brightness.
 
-    Greys, near-blacks and very washed-out tints are returned unchanged so a
-    monochrome wallpaper stays neutral instead of inventing a colour.
+    Greys, near-blacks and washed-out tints (under 34% saturation) are
+    returned unchanged so a monochrome or pastel wallpaper stays neutral
+    instead of inventing a colour that does not match the Windows theme.
+    Pass a lower ``min_source_saturation`` when lifting a trusted system
+    accent colour (such as Windows' own soft steel-blue AccentPalette).
     """
-    if _is_neutral(rgb):
+    if max(rgb) <= 28:
         return rgb
     red, green, blue = (channel / 255.0 for channel in rgb)
     hue, saturation, value = colorsys.rgb_to_hsv(red, green, blue)
-    if saturation < 0.25:
+    if saturation < min_source_saturation:
         return rgb
     saturation = max(saturation, min_saturation)
     value = max(value, min_value)
@@ -182,17 +224,33 @@ def _read_theme_info() -> _ThemeInfo:
         if path and path not in paths:
             paths.append(path)
 
-    accent_value = _read_registry(_DWM_KEY, "ColorizationColor")
+    accent_palette_value = _read_registry(_ACCENT_KEY, "AccentPalette")
+    accent_menu_value = _read_registry(_ACCENT_KEY, "AccentColorMenu")
+    colorization_value = _read_registry(_DWM_KEY, "ColorizationColor")
     background_value = _read_registry(_COLOURS_KEY, "Background")
     auto_accent = _read_registry(_DESKTOP_KEY, "AutoColorization")
 
+    # Explorer's AccentPalette is the authoritative system accent.  DWM's
+    # ColorizationColor is only a fallback because it can remain on a stale
+    # title-bar shade after the user or Windows changes the accent.
+    accent = _parse_accent_palette(accent_palette_value)
+    if accent is None:
+        for value in (accent_menu_value, colorization_value):
+            parsed = _parse_accent(value)
+            if parsed is None:
+                continue
+            if accent is None or (not _is_neutral(parsed) and _is_neutral(accent)):
+                accent = parsed
+            if not _is_neutral(accent):
+                break
+
     stamps = [_file_stamp(path) for path in paths]
-    stamps.append(f"accent={accent_value!r}")
+    stamps.append(f"accent={accent!r}")
     stamps.append(f"background={background_value!r}")
     stamps.append(f"auto={auto_accent!r}")
     return _ThemeInfo(
         paths=tuple(paths),
-        accent=_parse_accent(accent_value),
+        accent=accent,
         background=_parse_triplet(background_value),
         auto_accent=auto_accent,
         signature="||".join(stamps),
@@ -235,6 +293,29 @@ def sample_wallpaper_colour(path: str) -> tuple[int, int, int] | None:
 
 
 def _resolve_theme_colour(info: _ThemeInfo) -> ThemeColour:
+    # When Windows is set to an automatic accent, Explorer's AccentPalette is
+    # the system's own wallpaper/theme match.  Use that exact theme decision
+    # first—without even opening or decoding the wallpaper image—so the
+    # keyboard always matches Windows' theme across slideshows with minimal
+    # CPU/RAM overhead.
+    accent_rgb: tuple[int, int, int] | None = None
+    if info.accent is not None:
+        if _is_accent_colour(info.accent):
+            accent_rgb = tuple(
+                _nearest_keyboard_colour(
+                    _vivid(
+                        info.accent,
+                        min_saturation=0.55,
+                        min_value=0.72,
+                        min_source_saturation=0.14,
+                    )
+                )
+            )  # type: ignore[assignment]
+            if int(info.auto_accent or 0) == 1:
+                return ThemeColour(accent_rgb, SOURCE_ACCENT, info.signature)
+        else:
+            accent_rgb = tuple(info.accent)  # type: ignore[assignment]
+
     neutral_wallpaper: ThemeColour | None = None
     for path in info.paths:
         rgb = sample_wallpaper_colour(path)
@@ -248,8 +329,8 @@ def _resolve_theme_colour(info: _ThemeInfo) -> ThemeColour:
         # black/white the other path (the transcoded copy) is the same picture.
         break
 
-    # A plain solid-colour desktop takes priority over the accent when it is
-    # actually a colour (not Windows' default black).
+    # With automatic accent disabled (or neutral), a chromatic solid desktop
+    # background or non-neutral accent colour comes next.
     if info.background is not None and not _is_neutral(info.background):
         return ThemeColour(
             tuple(_nearest_keyboard_colour(_vivid(info.background))),  # type: ignore[arg-type]
@@ -257,11 +338,8 @@ def _resolve_theme_colour(info: _ThemeInfo) -> ThemeColour:
             info.signature,
         )
 
-    accent_rgb: tuple[int, int, int] | None = None
-    if info.accent is not None:
-        accent_rgb = tuple(_nearest_keyboard_colour(_vivid(info.accent)))  # type: ignore[assignment]
-        if not _is_neutral(accent_rgb):
-            return ThemeColour(accent_rgb, SOURCE_ACCENT, info.signature)
+    if accent_rgb is not None and _is_accent_colour(accent_rgb):
+        return ThemeColour(accent_rgb, SOURCE_ACCENT, info.signature)
 
     if neutral_wallpaper is not None:
         return neutral_wallpaper
@@ -332,12 +410,21 @@ def _notify_theme_changed() -> None:
         log.debug("Could not broadcast the Windows theme change", exc_info=True)
 
 
+def _accent_registry_stamp() -> tuple[Any, Any, Any]:
+    """Return raw accent-related registry values so changes can be detected."""
+    return (
+        _read_registry(_ACCENT_KEY, "AccentPalette"),
+        _read_registry(_ACCENT_KEY, "AccentColorMenu"),
+        _read_registry(_DWM_KEY, "ColorizationColor"),
+    )
+
+
 def _wait_for_accent_refresh(previous: Any, timeout: float = 0.4) -> None:
-    """Give DWM a moment to recalculate ``ColorizationColor``."""
+    """Give Windows a moment to recalculate the accent palette."""
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         time.sleep(0.05)
-        if _read_registry(_DWM_KEY, "ColorizationColor") != previous:
+        if _accent_registry_stamp() != previous:
             return
 
 
@@ -358,7 +445,7 @@ def enable_auto_accent_colour() -> bool:
         pass
     if not _write_registry_dword(_DESKTOP_KEY, "AutoColorization", 1):
         return False
-    previous_accent = _read_registry(_DWM_KEY, "ColorizationColor")
+    previous_accent = _accent_registry_stamp()
     reset_cache()
     _notify_theme_changed()
     # The accent colour is recalculated asynchronously by DWM.  Waiting very

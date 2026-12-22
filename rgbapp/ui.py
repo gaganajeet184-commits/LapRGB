@@ -1543,16 +1543,18 @@ class RGBApp:
         """Apply the current wallpaper colour while follow mode is enabled."""
         if self._closing or not getattr(self.settings, "wallpaper_follow", False):
             return
+        if not force and not self._theme_signature:
+            enable_auto_accent_colour()
         try:
             result = detect_theme_colour(force=force)
         except Exception:
             log.debug("Could not read the wallpaper/theme colour", exc_info=True)
             return
         self._theme_last_result = result
-        changed = tuple(result.rgb) != tuple(self._solid_rgb)
         signature_changed = result.signature != self._theme_signature
         self._theme_signature = result.signature
-        if changed:
+        changed = tuple(result.rgb) != tuple(self._solid_rgb)
+        if (force or signature_changed) and changed:
             self.settings.set_rgb(result.rgb)
             self._set_solid_rgb(result.rgb)
             mode = str(self.effects.snapshot().get("mode", ""))

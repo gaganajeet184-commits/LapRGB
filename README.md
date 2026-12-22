@@ -135,16 +135,17 @@ CLEVO WMI interface described below. It does not add per-key RGB.
 
 ### 🎨 Wallpaper & theme match
 
-- **Match Wallpaper / Theme** on the Solid Colour page samples the current
-  Windows wallpaper and picks its dominant colour, cleaned up for the keyboard
-  LEDs.
-- If there is no picture (or it is black and white), the Windows accent colour
-  or solid desktop background is used instead.
+- **Match Wallpaper / Theme** on the Solid Colour page turns on Windows
+  **Automatic accent colour** (`AutoColorization = 1`) and matches Windows'
+  `AccentPalette` theme colour first (without needing to decode the wallpaper
+  image), so the Windows theme, wallpaper and keyboard stay on the same colour
+  even as slideshows change.
+- If Automatic accent is off or unavailable (or the accent is neutral), it falls
+  back to sampling the wallpaper or solid desktop background and cleaning the
+  colour up for the keyboard LEDs.
 - **Follow wallpaper / theme changes** watches for wallpaper slideshow and theme
   changes and updates the colour automatically. It checks every 15 seconds and
   only while the option is enabled.
-- Matching also turns on Windows **Automatic accent colour** so the Windows
-  theme, wallpaper and keyboard stay on the same colour.
 
 ### 🎵 Adaptive Audio Sync
 

@@ -1,5 +1,12 @@
 # 📝 Changelog
 
+## 2.4.1 - 22 December 2026
+
+### 🐛 Fixed
+
+- **Windows Automatic accent & slideshow matching:** read Windows Explorer's active `AccentPalette` (instead of stale DWM `ColorizationColor`) *before* decoding the wallpaper whenever **Automatic accent colour** (`AutoColorization = 1`) is enabled, so the keyboard and LED strips stay in sync with Windows' Quick Settings / taskbar accent across slideshows with lower CPU/RAM overhead.
+- **Soft theme accent lifting & startup follow:** lift low-chroma system theme accents (e.g. steel blue `#6A748F`) cleanly onto vivid LEDs while keeping washed-out wallpaper pixels muted, ensure `AutoColorization = 1` is enabled once on startup when follow mode is already active, and preserve manual solid colour picks until the wallpaper or theme signature actually changes.
+
 ## 2.4.0 - 22 December 2026
 
 ### ✨ Added
@@ -8,7 +15,7 @@
 - **Guided calibration wizard** ("What colour do you see?"): four steps (White, Yellow, Forest Green, Indigo/Violet) with a live keyboard preview, Subtle / Normal / Strong strength, and cancel that restores the previous profile.
 - **Wallpaper & theme colour match** on the Solid Colour page:
   - **Match Wallpaper / Theme** samples the current Windows wallpaper, picks its dominant colour and cleans it up for the keyboard LEDs. A black-and-white picture falls back to the Windows accent colour or solid desktop background.
-  - **Follow wallpaper / theme changes** updates the solid colour automatically when a wallpaper slideshow or theme change is detected (checked every 15 seconds, and only while enabled).
+  - **Follow wallpaper / theme changes** watches for wallpaper slideshow and theme changes and updates the solid colour automatically (checked every 15 seconds, and only while enabled).
   - Matching also turns on Windows **Automatic accent colour** so the Windows theme, wallpaper and keyboard share one colour.
 - Offline tests for the new features: `tools/test_device_calibration.py`, `tools/test_theme_colour.py` and the UI smoke test.
 

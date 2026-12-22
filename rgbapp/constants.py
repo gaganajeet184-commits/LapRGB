@@ -13,7 +13,7 @@ from pathlib import Path
 # so both layouts can share the same EXE, data folder, startup task and mutex.
 ZONE_EDITION = False
 APP_NAME = "LapRGB"
-APP_VERSION = "2.4.0"
+APP_VERSION = "2.4.1"
 APP_TAGLINE = "One app. Every RGB you own."
 SINGLE_INSTANCE_NAME = "LapRGB_SingleInstance"
 STARTUP_TASK_NAME = "LapRGB"
