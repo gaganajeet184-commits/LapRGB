@@ -1,5 +1,21 @@
 # 📝 Changelog
 
+## 2.4.0 - 22 December 2026
+
+### ✨ Added
+
+- **Per-device colour calibration** in **Devices → Adjust**: each keyboard, Bluetooth strip, controller and OpenRGB device can have its own colour profile (red/green/blue gain, gamma, hue shift and saturation) layered on top of the global calibration. Profiles are stored by stable device key, so a second mouse or strip never inherits another device's correction.
+- **Guided calibration wizard** ("What colour do you see?"): four steps (White, Yellow, Forest Green, Indigo/Violet) with a live keyboard preview, Subtle / Normal / Strong strength, and cancel that restores the previous profile.
+- **Wallpaper & theme colour match** on the Solid Colour page:
+  - **Match Wallpaper / Theme** samples the current Windows wallpaper, picks its dominant colour and cleans it up for the keyboard LEDs. A black-and-white picture falls back to the Windows accent colour or solid desktop background.
+  - **Follow wallpaper / theme changes** updates the solid colour automatically when a wallpaper slideshow or theme change is detected (checked every 15 seconds, and only while enabled).
+  - Matching also turns on Windows **Automatic accent colour** so the Windows theme, wallpaper and keyboard share one colour.
+- Offline tests for the new features: `tools/test_device_calibration.py`, `tools/test_theme_colour.py` and the UI smoke test.
+
+### 🔄 Changed
+
+- Settings schema is now `9` (adds `wallpaper_follow` and per-device calibration storage; older settings files load without changes).
+
 ## 2.3.1 - 20 December 2026
 
 ### 🐛 Fixed

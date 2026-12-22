@@ -29,6 +29,11 @@ from .constants import (
     TRIPLE_ZONE_MODELS,
     resource_path,
 )
+from .device_calibration import (
+    calibrate_colours_for_device,
+    calibrate_for_device,
+    clamp_rgb,
+)
 from .log import get_logger
 from .settings import Settings
 
@@ -579,6 +584,8 @@ class KeyboardController:
         self._lock = threading.RLock()
         self._last_rgb: tuple[int, int, int] | None = None
         self._last_error = ""
+        self._test_color: tuple[int, int, int] | None = None
+        self._test_until = 0.0
         self._mode = self._choose_mode(force_mode or settings.color_engine)
         self.active_zones = self.resolve_zone_count(requested)
         log.info(
@@ -663,8 +670,52 @@ class KeyboardController:
     def last_error(self) -> str:
         return self._last_error
 
+    def _wire_color(self, raw_rgb: tuple[int, int, int]) -> tuple[int, int, int]:
+        return calibrate_for_device(
+            clamp_rgb(raw_rgb), getattr(self, "settings", None), "keyboard:built-in"
+        )
+
+    def _wire_zones(
+        self, zones: list[tuple[int, int, int]]
+    ) -> list[tuple[int, int, int]]:
+        return calibrate_colours_for_device(
+            zones, getattr(self, "settings", None), "keyboard:built-in"
+        )
+
+    def flash(self, color: tuple[int, int, int] = (255, 0, 0), seconds: float = 3.0) -> bool:
+        """Temporarily show ``color`` on the keyboard alone for calibration testing."""
+        rgb = clamp_rgb(color)
+        with self._lock:
+            self._test_color = rgb
+            self._test_until = time.monotonic() + max(0.2, float(seconds))
+            self._last_rgb = None
+        return self.apply(*rgb, force=True)
+
+    def clear_flash(self) -> None:
+        with self._lock:
+            self._test_color = None
+            self._test_until = 0.0
+            self._last_rgb = None
+
+    def repaint(self) -> None:
+        with self._lock:
+            test_color = getattr(self, "_test_color", None)
+            test_until = getattr(self, "_test_until", 0.0)
+            self._last_rgb = None
+        if test_color is not None and time.monotonic() < test_until:
+            self.apply(*test_color, force=True)
+
     def apply(self, r: int, g: int, b: int, force: bool = False) -> bool:
-        rgb = (int(r), int(g), int(b))
+        raw_rgb = clamp_rgb((r, g, b))
+        test_color = getattr(self, "_test_color", None)
+        if test_color is not None:
+            if time.monotonic() < getattr(self, "_test_until", 0.0):
+                raw_rgb = test_color
+            else:
+                self._test_color = None
+                self._test_until = 0.0
+                force = True
+        rgb = self._wire_color(raw_rgb)
         if not force and self._last_rgb == rgb:
             return True
 
@@ -716,9 +767,16 @@ class KeyboardController:
     def apply_zones(self, zones: list[tuple[int, int, int]]) -> bool:
         if not zones:
             return False
+        test_color = getattr(self, "_test_color", None)
+        if test_color is not None:
+            if time.monotonic() < getattr(self, "_test_until", 0.0):
+                zones = [test_color] * len(zones)
+            else:
+                self._test_color = None
+                self._test_until = 0.0
         with self._lock:
             if self._mode == "wmi" and self.wmi is not None and self.wmi.available:
-                ok = self.wmi.set_colours(zones)
+                ok = self.wmi.set_colours(self._wire_zones(zones))
                 if ok:
                     self._last_rgb = None
                     return True
@@ -730,7 +788,7 @@ class KeyboardController:
                     self._mode = "none"
                     return False
             if self._mode == "cli" and self.info.keyboard_type == "triple":
-                ok = self.cli.set_colours(zones)
+                ok = self.cli.set_colours(self._wire_zones(zones))
                 if ok:
                     self._last_rgb = None
                 else:

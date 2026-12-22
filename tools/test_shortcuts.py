@@ -57,7 +57,7 @@ def main() -> int:
     assert norm["next_effect"] == "Ctrl+Alt+Z"
 
     s = Settings(shortcuts={"audio_sync": "ctrl+shift+f8", "next_solid": ""})
-    assert s.schema == 7
+    assert s.schema == 9
     assert s.shortcuts_enabled is True
     assert s.low_overhead_mode is True
     assert s.shortcuts["audio_sync"] == "Ctrl+Shift+F8"

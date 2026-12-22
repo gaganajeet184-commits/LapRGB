@@ -33,6 +33,7 @@ import time
 from dataclasses import asdict, dataclass
 from typing import Any, Iterable, Sequence
 
+from .device_calibration import calibrate_for_device
 from .log import get_logger
 
 log = get_logger("ble_strip")
@@ -586,6 +587,8 @@ class BleStripSync:
         self._lock = threading.Lock()
         self._pending: Color | None = None
         self._last_sent: Color | None = None
+        self._test_color: Color | None = None
+        self._test_until = 0.0
         self._thread: threading.Thread | None = None
         self._client = None
         self._write_uuid: str | None = None
@@ -639,10 +642,30 @@ class BleStripSync:
         self._unsupported = False
         self._force_reconnect = True
 
+    def _calibrate_output(self, rgb: Color) -> Color:
+        address = self.address.lower()
+        if address:
+            return calibrate_for_device(rgb, self.settings, f"bluetooth:{address}")
+        return clamp_color(rgb)
+
+    def flash(self, color: Color = (255, 0, 0), seconds: float = 3.0) -> None:
+        """Temporarily show ``color`` on the strip alone for calibration testing."""
+        calibrated = self._calibrate_output(clamp_color(color))
+        with self._lock:
+            self._test_color = calibrated
+            self._test_until = time.monotonic() + max(0.2, float(seconds))
+            self._last_sent = None
+
+    def clear_flash(self) -> None:
+        with self._lock:
+            self._test_color = None
+            self._test_until = 0.0
+            self._last_sent = None
+
     def request_sync(self, color: Color, zones: list[Color] | None = None) -> None:
         if not self.enabled or not self.address:
             return
-        rgb = average_colour(color, zones)
+        rgb = self._calibrate_output(average_colour(color, zones))
         with self._lock:
             if rgb == self._pending:
                 return
@@ -784,7 +807,13 @@ class BleStripSync:
                     await asyncio.sleep(0.25)
                     continue
             with self._lock:
-                frame = self._pending
+                if self._test_color is not None and time.monotonic() < self._test_until:
+                    frame = self._test_color
+                else:
+                    if self._test_color is not None:
+                        self._test_color = None
+                        self._last_sent = None
+                    frame = self._pending
             if frame is None or frame == self._last_sent:
                 await asyncio.sleep(0.04)
                 continue

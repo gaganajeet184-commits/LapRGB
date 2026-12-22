@@ -133,6 +133,19 @@ CLEVO WMI interface described below. It does not add per-key RGB.
 - Smooth transitions between modes
 - Tray-only operation with a live colour preview
 
+### 🎨 Wallpaper & theme match
+
+- **Match Wallpaper / Theme** on the Solid Colour page samples the current
+  Windows wallpaper and picks its dominant colour, cleaned up for the keyboard
+  LEDs.
+- If there is no picture (or it is black and white), the Windows accent colour
+  or solid desktop background is used instead.
+- **Follow wallpaper / theme changes** watches for wallpaper slideshow and theme
+  changes and updates the colour automatically. It checks every 15 seconds and
+  only while the option is enabled.
+- Matching also turns on Windows **Automatic accent colour** so the Windows
+  theme, wallpaper and keyboard stay on the same colour.
+
 ### 🎵 Adaptive Audio Sync
 
 LapRGB listens to the current Windows playback and reacts to the whole song
@@ -402,6 +415,9 @@ python tools\test_device_discovery.py
 python tools\test_openrgb_sync.py
 python tools\test_direct_rgb.py
 python tools\test_ble_strip.py
+python tools\test_device_calibration.py
+python tools\test_shortcuts.py
+python tools\test_theme_colour.py
 python tools\test_ui_smoke.py
 set LAPRGB_TEST_LAYOUT=triple && python tools\test_ui_smoke.py
 ```

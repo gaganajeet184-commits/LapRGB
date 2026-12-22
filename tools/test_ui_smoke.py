@@ -16,6 +16,7 @@ import os
 import sys
 import tempfile
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
@@ -177,6 +178,13 @@ def main() -> int:
             window.destroy()
         app._device_dialogs.clear()
 
+    wizard = app._open_calibration_wizard(device_samples[0])
+    root.update_idletasks()
+    if wizard is None:
+        raise AssertionError("guided calibration wizard did not open")
+    wizard.destroy()
+    app._calibration_wizard_window = None
+
     if not hasattr(app, "ble_device_combo") or not hasattr(app, "ble_status_label"):
         raise AssertionError("Bluetooth strip controls were not created")
     if not hasattr(app, "ble_sync"):
@@ -272,6 +280,62 @@ def main() -> int:
             raise AssertionError("single-zone UI unexpectedly exposes the zones page")
         if app._zone_canvases:
             raise AssertionError("single-zone UI unexpectedly created zone canvases")
+
+    # Wallpaper / theme colour matching: the controls exist and work offline.
+    import rgbapp.ui as ui_module
+
+    if not hasattr(app, "wallpaper_follow_var") or not hasattr(
+        app, "theme_status_label"
+    ):
+        raise AssertionError("Solid page is missing the wallpaper/theme controls")
+    from rgbapp.theme_colour import ThemeColour
+
+    fake_theme = ThemeColour((12, 200, 90), "wallpaper", "test-signature")
+    calls = {"auto": 0, "detect": 0}
+
+    def fake_detect(*, force: bool = False) -> ThemeColour:
+        calls["detect"] += 1
+        return fake_theme
+
+    def fake_auto_accent() -> bool:
+        calls["auto"] += 1
+        return True
+
+    previous_apply = app.apply_preset_var.get()
+    app.apply_preset_var.set(False)
+    try:
+        with mock.patch.object(
+            ui_module, "detect_theme_colour", side_effect=fake_detect
+        ), mock.patch.object(
+            ui_module, "enable_auto_accent_colour", side_effect=fake_auto_accent
+        ):
+            app._match_wallpaper_clicked()
+            if tuple(app._solid_rgb) != fake_theme.rgb:
+                raise AssertionError("Match Wallpaper / Theme did not set the solid colour")
+            if calls["auto"] != 1:
+                raise AssertionError("Match Wallpaper / Theme did not enable automatic accent colour")
+            if "#0CC85A" not in app.theme_status_label.cget("text"):
+                raise AssertionError("Match Wallpaper / Theme did not update the theme status")
+
+            app.wallpaper_follow_var.set(True)
+            app._on_wallpaper_follow_toggle()
+            if not store.settings.wallpaper_follow:
+                raise AssertionError("Follow wallpaper toggle was not saved")
+            if calls["auto"] != 2:
+                raise AssertionError("Follow toggle did not enable automatic accent colour")
+            changed = ThemeColour((0, 120, 255), "accent", "test-signature-2")
+            with mock.patch.object(ui_module, "detect_theme_colour", return_value=changed):
+                app._check_theme_follow()
+            if tuple(app._solid_rgb) != changed.rgb:
+                raise AssertionError("Follow mode did not adopt the new wallpaper colour")
+
+            app.wallpaper_follow_var.set(False)
+            app._on_wallpaper_follow_toggle()
+            if store.settings.wallpaper_follow:
+                raise AssertionError("Follow wallpaper toggle did not turn off")
+    finally:
+        app.apply_preset_var.set(previous_apply)
+        app.wallpaper_follow_var.set(False)
 
     app._closing = True
     try:

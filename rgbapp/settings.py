@@ -17,6 +17,7 @@ from .constants import (
     SETTINGS_FILE,
     ZONE_EFFECT_BY_ID,
 )
+from .device_calibration import normalise_device_calibrations
 from .log import get_logger
 from .shortcuts import DEFAULT_SHORTCUTS, normalise_shortcuts
 
@@ -27,6 +28,8 @@ log = get_logger("settings")
 class Settings:
     # Appearance / current state
     solid_color: list[int] = field(default_factory=lambda: [0, 120, 255])
+    # Keep the solid colour in step with the Windows wallpaper/theme colour.
+    wallpaper_follow: bool = False
     # Three-zone layout colours.  Kept even in single-zone mode so switching
     # layouts never loses the selected zone palette.
     zone_colors: list[list[int]] = field(
@@ -111,6 +114,9 @@ class Settings:
     ble_strip_name: str = ""
     ble_strip_protocol: str = "auto"   # auto | triones | elk
 
+    # Per-device colour calibration profiles (keyed by stable device key)
+    device_calibrations: dict[str, dict[str, Any]] = field(default_factory=dict)
+
     # Global keyboard shortcuts
     shortcuts_enabled: bool = True
     shortcuts: dict[str, str] = field(
@@ -127,14 +133,15 @@ class Settings:
     support_prompt_disabled: bool = False
 
     # Internal
-    schema: int = 7
+    schema: int = 9
 
     def __post_init__(self) -> None:
         self.normalise()
 
     def normalise(self) -> None:
-        self.schema = 7
+        self.schema = 9
         self.solid_color = _clamp_rgb(self.solid_color)
+        self.wallpaper_follow = bool(getattr(self, "wallpaper_follow", False))
         self.zone_colors = _clamp_zone_colors(self.zone_colors)
         self.brightness = _clamp_int(self.brightness, 0, 100, 100)
         self.speed = _clamp_int(self.speed, 10, 300, 100)
@@ -219,6 +226,9 @@ class Settings:
         self.ble_strip_name = str(self.ble_strip_name or "").strip()
         if self.ble_strip_protocol not in {"auto", "triones", "elk"}:
             self.ble_strip_protocol = "auto"
+        self.device_calibrations = normalise_device_calibrations(
+            getattr(self, "device_calibrations", None)
+        )
         self.shortcuts_enabled = bool(getattr(self, "shortcuts_enabled", True))
         self.shortcuts = normalise_shortcuts(getattr(self, "shortcuts", None))
         self.low_overhead_mode = bool(getattr(self, "low_overhead_mode", True))

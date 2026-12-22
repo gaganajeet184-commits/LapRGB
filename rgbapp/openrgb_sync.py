@@ -19,9 +19,11 @@ from __future__ import annotations
 import importlib.util
 import socket
 import threading
+import time
 from functools import lru_cache
 
 from .constants import APP_NAME
+from .device_calibration import calibrate_colours_for_device, calibrate_for_device
 from .log import get_logger
 
 log = get_logger("openrgb")
@@ -242,6 +244,7 @@ class OpenRGBSync:
         self._thread: threading.Thread | None = None
         self._client = None
         self._last_sent: tuple[Color, tuple[Color, ...] | None] | None = None
+        self._test_frame: tuple[str, Color, float] | None = None
         self._force_reconnect = False
         # A failed connect is not retried in a loop.  The user can press
         # Save & test (or toggle sync off/on) to make one fresh attempt.
@@ -313,6 +316,29 @@ class OpenRGBSync:
     def refresh(self) -> None:
         """Re-send the current frame after a per-device setting changes."""
         with self._lock:
+            self._last_sent = None
+        self._wake.set()
+
+    def flash_device(
+        self, identifier: str, color: Color = (255, 0, 0), seconds: float = 3.0
+    ) -> None:
+        """Temporarily send a calibrated test colour to one OpenRGB device."""
+        with self._lock:
+            self._test_frame = (
+                str(identifier),
+                (
+                    _clamp_channel(color[0]),
+                    _clamp_channel(color[1]),
+                    _clamp_channel(color[2]),
+                ),
+                time.monotonic() + max(0.2, float(seconds)),
+            )
+            self._last_sent = None
+        self._wake.set()
+
+    def clear_flash(self) -> None:
+        with self._lock:
+            self._test_frame = None
             self._last_sent = None
         self._wake.set()
 
@@ -452,12 +478,28 @@ class OpenRGBSync:
         }
         failures: list[Exception] = []
         successes = 0
+        test_override: tuple[str, Color] | None = None
+        with self._lock:
+            if self._test_frame is not None:
+                test_id, test_rgb, test_until = self._test_frame
+                if time.monotonic() < test_until:
+                    test_override = (test_id, test_rgb)
+                else:
+                    self._test_frame = None
         for index, device in enumerate(devices):
-            if device_identifier(device, index) in disabled:
+            identifier = device_identifier(device, index)
+            if identifier in disabled and (test_override is None or test_override[0] != identifier):
                 continue
+            cal_key = f"openrgb:{identifier}"
+            if test_override is not None and test_override[0] == identifier:
+                dev_rgb = calibrate_for_device(test_override[1], self.settings, cal_key)
+                device_zones: tuple[Color, ...] | None = None
+            else:
+                dev_rgb = calibrate_for_device(rgb, self.settings, cal_key)
+                device_zones = zones
             try:
                 sent = False
-                if split and zones:
+                if split and device_zones:
                     count = 0
                     try:
                         mode = device.modes[device.active_mode]
@@ -468,25 +510,31 @@ class OpenRGBSync:
                     except Exception:
                         count = 0
                     if count > 1:
-                        colours = zone_sequence(zones, count)
+                        colours = calibrate_colours_for_device(
+                            zone_sequence(device_zones, count), self.settings, cal_key
+                        )
                         device.set_colors(
                             [RGBColor(*colour) for colour in colours],
                             fast=True,
                         )
                         sent = True
                     elif count == 1:
-                        single = average_colour(rgb, list(zones))
+                        single = calibrate_for_device(
+                            average_colour(rgb, list(device_zones)),
+                            self.settings,
+                            cal_key,
+                        )
                         device.set_color(RGBColor(*single), fast=True)
                         sent = True
                 if not sent:
-                    device.set_color(RGBColor(*rgb), fast=True)
+                    device.set_color(RGBColor(*dev_rgb), fast=True)
                 successes += 1
             except Exception as exc:
                 failures.append(exc)
                 # A device may reject per-LED colours but still accept a solid
                 # colour.  Do not let one unusual device stop the whole bridge.
                 try:
-                    device.set_color(RGBColor(*rgb), fast=True)
+                    device.set_color(RGBColor(*dev_rgb), fast=True)
                     successes += 1
                 except Exception:
                     log.debug("OpenRGB device rejected solid colour", exc_info=True)
@@ -511,7 +559,12 @@ class OpenRGBSync:
                 self._close_client()
             with self._lock:
                 frame = self._pending
-            if frame is None:
+                has_test = self._test_frame is not None
+                if has_test and time.monotonic() >= self._test_frame[2]:
+                    self._test_frame = None
+                    self._last_sent = None
+                    has_test = False
+            if frame is None and not has_test:
                 continue
             if self._client is None:
                 if self._connect_paused:
@@ -521,9 +574,9 @@ class OpenRGBSync:
                     continue
             if self._client is None:
                 continue
-            if frame == self._last_sent:
+            if frame == self._last_sent and not has_test:
                 continue
-            rgb, zones = frame
+            rgb, zones = frame if frame is not None else ((0, 0, 0), None)
             try:
                 self._send_frame(rgb, zones, self._client)
                 self._last_sent = frame

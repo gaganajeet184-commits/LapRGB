@@ -73,6 +73,25 @@ from .constants import (
     ZONE_EFFECT_BY_ID,
     ZONE_LABELS,
 )
+from .device_calibration import (
+    CALIBRATION_PRESETS,
+    CALIBRATION_WIZARD_STEPS,
+    GAMMA_MAX,
+    GAMMA_MIN,
+    GAIN_MAX,
+    GAIN_MIN,
+    HUE_SHIFT_MAX,
+    HUE_SHIFT_MIN,
+    SATURATION_MAX,
+    SATURATION_MIN,
+    WIZARD_STRENGTHS,
+    DeviceCalibration,
+    apply_device_calibration,
+    apply_wizard_answer,
+    get_device_calibration,
+    is_device_calibration_active,
+    set_device_calibration,
+)
 from .device_discovery import KIND_LABELS as DEVICE_KIND_LABELS
 from .device_discovery import DeviceDiscovery
 from .direct_rgb import DirectRGBSync
@@ -97,6 +116,12 @@ from .shortcuts import (
     shortcut_from_tk_event,
 )
 from .startup import apply_startup, sync_existing_startup
+from .theme_colour import (
+    POLL_SECONDS as THEME_POLL_SECONDS,
+    ThemeColour,
+    detect_theme_colour,
+    enable_auto_accent_colour,
+)
 from .tray import TrayIcon
 
 log = get_logger("ui")
@@ -110,6 +135,12 @@ FONT_MONO = "Consolas"
 SUPPORT_PROMPT_MIN_LAUNCHES = 6
 SUPPORT_PROMPT_COOLDOWN = 30 * 24 * 60 * 60
 SUPPORT_PROMPT_SNOOZE = 14 * 24 * 60 * 60
+
+_THEME_HINT = (
+    "Matches the current desktop wallpaper, or the Windows accent colour "
+    "when there is no picture. Matching also turns on Automatic accent "
+    "colour in Windows."
+)
 
 # Large device-card icon palette.  Colours identify a device family at a
 # glance; the shapes are drawn directly on a Tk canvas so no icon files are
@@ -530,6 +561,10 @@ class RGBApp:
         self._support_window: tk.Toplevel | None = None
 
         self._solid_rgb = list(self.settings.solid_color)
+        # Wallpaper/theme colour matching state.
+        self._theme_signature = ""
+        self._theme_follow_due = 0.0
+        self._theme_last_result: ThemeColour | None = None
         self._zone_rgb = [list(colour) for colour in self.settings.zone_colors]
         self._zone_canvases: list[tk.Canvas] = []
         self._zone_hex_vars: list[tk.StringVar] = []
@@ -1140,8 +1175,11 @@ class RGBApp:
                 else "Pick any colour and send it to the keyboard. Single-zone hardware lights every key the same colour."
             ),
         )
-        body = tk.Frame(page, bg=BG)
-        body.pack(fill="both", expand=True, padx=22, pady=(0, 16))
+        scroll = ScrollFrame(page, bg=BG)
+        scroll.pack(fill="both", expand=True, padx=22, pady=(0, 16))
+        self.solid_scroll = scroll
+        body = tk.Frame(scroll.inner, bg=BG)
+        body.pack(fill="both", expand=True)
         body.grid_rowconfigure(0, weight=1)
         body.grid_columnconfigure(0, weight=3)
         body.grid_columnconfigure(1, weight=2)
@@ -1255,6 +1293,40 @@ class RGBApp:
                 row=index // 6, column=index % 6, sticky="nsew", padx=3, pady=3
             )
             Tooltip(swatch, name)
+
+        theme_outer, theme = self._card(right, fill="x", pady=(12, 0))
+        self._card_title(theme, "Wallpaper & theme")
+        self._button(
+            theme,
+            "Match Wallpaper / Theme",
+            self._match_wallpaper_clicked,
+            "secondary",
+            fill="x",
+        )
+        self.wallpaper_follow_var = tk.BooleanVar(
+            value=bool(getattr(self.settings, "wallpaper_follow", False))
+        )
+        self._check(
+            theme,
+            "Follow wallpaper / theme changes (slideshows too)",
+            self.wallpaper_follow_var,
+            self._on_wallpaper_follow_toggle,
+        ).pack(fill="x", pady=(7, 0))
+        self.theme_status_label = tk.Label(
+            theme,
+            text=(
+                f"Following the wallpaper (checks every {int(THEME_POLL_SECONDS)} s)."
+                if self.wallpaper_follow_var.get()
+                else _THEME_HINT
+            ),
+            bg=CARD,
+            fg=MUTED,
+            font=(FONT, 8),
+            justify="left",
+            anchor="w",
+            wraplength=270,
+        )
+        self.theme_status_label.pack(fill="x", pady=(5, 0))
 
         info_outer, info = self._card(right, fill="x", pady=(12, 0))
         self._card_title(info, "Your keyboard")
@@ -1409,6 +1481,92 @@ class RGBApp:
         self._set_solid_rgb(rgb)
         if self.apply_preset_var.get():
             self._apply_solid()
+
+    # ------------------------------------------------------------------
+    # Wallpaper / theme colour match
+    # ------------------------------------------------------------------
+    def _describe_theme(self, result: ThemeColour, following: bool) -> str:
+        prefix = "Following" if following else "Matched"
+        return f"{prefix} · {result.label} · {result.hex}"
+
+    def _set_theme_status(self, text: str, color: str = MUTED) -> None:
+        label = getattr(self, "theme_status_label", None)
+        if label is None:
+            return
+        try:
+            label.configure(text=text, fg=color)
+        except tk.TclError:
+            pass
+
+    def _match_wallpaper_clicked(self) -> None:
+        # Automatic accent colour keeps the Windows theme in step with the
+        # wallpaper, so the theme, wallpaper and keyboard all share a colour.
+        auto_accent = enable_auto_accent_colour()
+        result = detect_theme_colour(force=True)
+        self._theme_signature = result.signature
+        self._theme_last_result = result
+        self._set_solid_rgb(result.rgb)
+        following = bool(self.wallpaper_follow_var.get())
+        if self.apply_preset_var.get():
+            self._apply_solid()
+        self._set_theme_status(self._describe_theme(result, following), SUCCESS)
+        self._set_status(
+            f"Solid · {result.label} {result.hex}", SUCCESS
+        )
+        if not auto_accent:
+            log.info("Automatic accent colour could not be enabled; matched %s", result.hex)
+        self._schedule_save()
+
+    def _on_wallpaper_follow_toggle(self) -> None:
+        enabled = bool(self.wallpaper_follow_var.get())
+        self.settings.wallpaper_follow = enabled
+        self._schedule_save()
+        if enabled:
+            enable_auto_accent_colour()
+            self._theme_signature = ""
+            self._check_theme_follow(force=True)
+            if self._theme_last_result is not None:
+                self._set_theme_status(
+                    self._describe_theme(self._theme_last_result, True), SUCCESS
+                )
+            self._set_status("Following wallpaper / theme changes", ACCENT)
+        else:
+            if self._theme_last_result is not None:
+                self._set_theme_status(
+                    self._describe_theme(self._theme_last_result, False), MUTED
+                )
+            else:
+                self._set_theme_status(_THEME_HINT, MUTED)
+            self._set_status("Stopped following wallpaper / theme changes", MUTED)
+
+    def _check_theme_follow(self, *, force: bool = False) -> None:
+        """Apply the current wallpaper colour while follow mode is enabled."""
+        if self._closing or not getattr(self.settings, "wallpaper_follow", False):
+            return
+        try:
+            result = detect_theme_colour(force=force)
+        except Exception:
+            log.debug("Could not read the wallpaper/theme colour", exc_info=True)
+            return
+        self._theme_last_result = result
+        changed = tuple(result.rgb) != tuple(self._solid_rgb)
+        signature_changed = result.signature != self._theme_signature
+        self._theme_signature = result.signature
+        if changed:
+            self.settings.set_rgb(result.rgb)
+            self._set_solid_rgb(result.rgb)
+            mode = str(self.effects.snapshot().get("mode", ""))
+            if mode == "solid":
+                self._start_solid(result.rgb, announce=False)
+            else:
+                self._schedule_save()
+            log.info(
+                "Wallpaper/theme colour changed: %s %s", result.label, result.hex
+            )
+        if changed or signature_changed:
+            self._set_theme_status(
+                self._describe_theme(result, True), SUCCESS if changed else MUTED
+            )
 
     def _pick_colour(self) -> None:
         result = colorchooser.askcolor(
@@ -2520,6 +2678,14 @@ class RGBApp:
                 for device in discovery.get("devices", [])
             ),
             tuple(self.settings.openrgb_disabled_devices),
+            tuple(
+                sorted(
+                    (key, tuple(sorted(val.items())))
+                    for key, val in (
+                        getattr(self.settings, "device_calibrations", {}) or {}
+                    ).items()
+                )
+            ),
         )
 
     def _refresh_devices_page(self, force: bool = False) -> None:
@@ -3232,9 +3398,17 @@ class RGBApp:
             font=(FONT, 8),
             anchor="w",
         ).pack(side="left", fill="x", expand=True)
+        detail_text = str(device.get("detail", ""))
+        device_key = str(device.get("key", ""))
+        if device.get("adjust_kind") in {"keyboard", "controller", "openrgb", "bluetooth"} and is_device_calibration_active(
+            self.settings, device_key
+        ):
+            detail_text = (
+                f"{detail_text}  |  Calibrated" if detail_text else "Calibrated"
+            )
         tk.Label(
             inner,
-            text=str(device.get("detail", "")),
+            text=detail_text,
             bg=CARD,
             fg=MUTED,
             font=(FONT, 8),
@@ -3250,6 +3424,13 @@ class RGBApp:
             lambda d=device: self._open_device_adjust(d),
             "secondary",
         ).pack(side="left")
+        if device.get("adjust_kind") in {"keyboard", "controller", "openrgb", "bluetooth"}:
+            self._button(
+                actions,
+                "Calibrate...",
+                lambda d=device: self._open_device_adjust(d),
+                "ghost",
+            ).pack(side="left", padx=(6, 0))
         menu_button = tk.Button(
             actions,
             text="...",
@@ -3504,6 +3685,11 @@ class RGBApp:
             command=lambda d=device: self._open_device_adjust(d),
         )
         adjust_kind = str(device.get("adjust_kind", "generic"))
+        if adjust_kind in {"keyboard", "controller", "openrgb", "bluetooth"}:
+            menu.add_command(
+                label="Calibrate colours...",
+                command=lambda d=device: self._open_device_adjust(d),
+            )
         if adjust_kind == "keyboard":
             menu.add_separator()
             menu.add_command(
@@ -3872,17 +4058,23 @@ class RGBApp:
             wraplength=620,
         ).pack(fill="x", pady=(10, 12))
 
-        content = tk.Frame(body, bg=BG)
-        content.pack(fill="both", expand=True)
+        content_scroll = ScrollFrame(body, bg=BG)
+        content_scroll.pack(fill="both", expand=True)
+        content = content_scroll.inner
+        on_close_hooks: list[Callable[[], None]] = []
         adjust_kind = str(device.get("adjust_kind", "generic"))
         if adjust_kind == "keyboard":
             self._device_keyboard_adjust(content)
+            self._build_device_calibration_card(content, device, on_close_hooks)
         elif adjust_kind == "controller":
             self._device_controller_adjust(content, device)
+            self._build_device_calibration_card(content, device, on_close_hooks)
         elif adjust_kind == "openrgb":
             self._device_openrgb_adjust(content, device)
+            self._build_device_calibration_card(content, device, on_close_hooks)
         elif adjust_kind == "bluetooth":
             self._device_bluetooth_adjust(content, device)
+            self._build_device_calibration_card(content, device, on_close_hooks)
         else:
             self._device_generic_adjust(content, device)
 
@@ -3893,6 +4085,11 @@ class RGBApp:
         )
 
         def close() -> None:
+            for cb in on_close_hooks:
+                try:
+                    cb()
+                except Exception:
+                    pass
             self._device_dialogs.pop(key, None)
             try:
                 window.destroy()
@@ -3903,12 +4100,569 @@ class RGBApp:
         self._button(footer, "Close", close, "primary").pack(side="right")
         window.protocol("WM_DELETE_WINDOW", close)
         window.update_idletasks()
-        width = max(600, min(760, window.winfo_reqwidth()))
-        height = max(430, min(720, window.winfo_reqheight()))
+        content_scroll.canvas.configure(scrollregion=content_scroll.canvas.bbox("all"))
+        req_w = content.winfo_reqwidth() + 70
+        req_h = content.winfo_reqheight() + 210
+        width = max(640, min(780, req_w))
+        height = max(460, min(780, req_h))
         x = self.root.winfo_rootx() + max(0, (self.root.winfo_width() - width) // 2)
         y = self.root.winfo_rooty() + max(0, (self.root.winfo_height() - height) // 2)
         window.geometry(f"{width}x{height}+{x}+{y}")
         window.focus_force()
+
+    def _preview_device_calibration(
+        self,
+        device: dict[str, Any],
+        color: tuple[int, int, int],
+        seconds: float = 4.0,
+    ) -> None:
+        adjust_kind = str(device.get("adjust_kind", "generic"))
+        if adjust_kind == "keyboard":
+            self.keyboard.flash(color, seconds=seconds)
+            self.effects.refresh()
+        elif adjust_kind == "controller":
+            self.direct_rgb_sync.flash(color, seconds=seconds)
+        elif adjust_kind == "bluetooth":
+            self.ble_sync.flash(color, seconds=seconds)
+        elif adjust_kind == "openrgb":
+            identifier = str(device.get("openrgb_identifier", ""))
+            if identifier:
+                self.rgb_sync.flash_device(identifier, color, seconds=seconds)
+
+    def _clear_device_calibration_preview(self, device: dict[str, Any]) -> None:
+        adjust_kind = str(device.get("adjust_kind", "generic"))
+        if adjust_kind == "keyboard":
+            self.keyboard.clear_flash()
+            self.effects.refresh()
+        elif adjust_kind == "controller":
+            self.direct_rgb_sync.clear_flash()
+        elif adjust_kind == "bluetooth":
+            self.ble_sync.clear_flash()
+        elif adjust_kind == "openrgb":
+            self.rgb_sync.clear_flash()
+
+    def _refresh_device_calibration_output(self, device: dict[str, Any]) -> None:
+        adjust_kind = str(device.get("adjust_kind", "generic"))
+        if adjust_kind == "keyboard":
+            self.keyboard.repaint()
+            self.effects.refresh()
+        elif adjust_kind == "controller":
+            self.direct_rgb_sync.repaint()
+        elif adjust_kind == "bluetooth":
+            self.ble_sync._last_sent = None
+            self.effects.refresh()
+        elif adjust_kind == "openrgb":
+            self.rgb_sync.refresh()
+
+    def _build_device_calibration_card(
+        self,
+        parent: tk.Widget,
+        device: dict[str, Any],
+        on_close_hooks: list[Callable[[], None]] | None = None,
+    ) -> None:
+        device_key = str(device.get("key", "")).strip()
+        if not device_key:
+            return
+        outer, card = self._card(parent, fill="x", pady=(0, 10))
+        self._card_title(
+            card,
+            "Colour calibration",
+            "Tune this device's RGB balance, hue, saturation and gamma without "
+            "affecting other devices or changing colours in the app UI.",
+        )
+
+        profile = get_device_calibration(self.settings, device_key)
+        enabled_var = tk.BooleanVar(value=profile.enabled)
+        preview_color: list[tuple[int, int, int]] = [(255, 255, 255)]
+        preview_active: list[bool] = [False]
+
+        swatch_row = tk.Frame(card, bg=CARD)
+        swatch_row.pack(fill="x", pady=(0, 8))
+        preview_badge = tk.Label(
+            swatch_row,
+            text="Live preview",
+            bg=CARD_HOVER,
+            fg=MUTED,
+            font=(FONT, 8),
+            padx=8,
+            pady=4,
+        )
+        preview_badge.pack(side="right")
+
+        in_swatch = tk.Canvas(
+            swatch_row, width=28, height=18, bg=CARD, highlightthickness=1, highlightbackground=BORDER
+        )
+        in_swatch.pack(side="left")
+        tk.Label(
+            swatch_row, text="->", bg=CARD, fg=MUTED, font=(FONT_SEMI, 9)
+        ).pack(side="left", padx=5)
+        out_swatch = tk.Canvas(
+            swatch_row, width=28, height=18, bg=CARD, highlightthickness=1, highlightbackground=BORDER
+        )
+        out_swatch.pack(side="left")
+        mapping_label = tk.Label(
+            swatch_row, text="", bg=CARD, fg=MUTED, font=(FONT, 8), anchor="w"
+        )
+        mapping_label.pack(side="left", padx=(8, 0), fill="x", expand=True)
+
+        sliders: dict[str, LabeledSlider] = {}
+
+        def current_profile() -> DeviceCalibration:
+            return DeviceCalibration(
+                enabled=bool(enabled_var.get()),
+                red_gain=sliders["red_gain"].get(),
+                green_gain=sliders["green_gain"].get(),
+                blue_gain=sliders["blue_gain"].get(),
+                hue_shift=sliders["hue_shift"].get(),
+                saturation=sliders["saturation"].get(),
+                gamma=sliders["gamma"].get(),
+            )
+
+        def update_preview_visuals(prof: DeviceCalibration) -> None:
+            raw = preview_color[0]
+            cal = apply_device_calibration(raw, prof)
+            in_swatch.configure(bg=hexc(raw))
+            out_swatch.configure(bg=hexc(cal))
+            mapping_label.configure(
+                text=f"Input {raw}  ->  Device {cal}"
+                if not prof.is_identity()
+                else f"Neutral pass-through {raw}"
+            )
+
+        def commit(retest: bool = True) -> None:
+            prof = current_profile()
+            set_device_calibration(self.settings, device_key, prof)
+            self._schedule_save()
+            update_preview_visuals(prof)
+            if retest and preview_active[0]:
+                self._preview_device_calibration(device, preview_color[0], seconds=6.0)
+            else:
+                self._refresh_device_calibration_output(device)
+            self._devices_signature_cache = None
+
+        self._check(
+            card,
+            "Enable custom calibration for this device",
+            enabled_var,
+            lambda: commit(),
+        ).pack(fill="x", pady=(0, 6))
+
+        specs = [
+            ("red_gain", "Red gain", GAIN_MIN, GAIN_MAX, profile.red_gain, "%"),
+            ("green_gain", "Green gain", GAIN_MIN, GAIN_MAX, profile.green_gain, "%"),
+            ("blue_gain", "Blue gain", GAIN_MIN, GAIN_MAX, profile.blue_gain, "%"),
+            ("hue_shift", "Hue shift", HUE_SHIFT_MIN, HUE_SHIFT_MAX, profile.hue_shift, " deg"),
+            ("saturation", "Saturation", SATURATION_MIN, SATURATION_MAX, profile.saturation, "%"),
+            ("gamma", "Gamma", GAMMA_MIN, GAMMA_MAX, profile.gamma, "%"),
+        ]
+        for field_key, label, lo, hi, val, suffix in specs:
+            slider = LabeledSlider(
+                card,
+                label,
+                lo,
+                hi,
+                val,
+                lambda _v: commit(),
+                suffix=suffix,
+                label_width=11,
+            )
+            slider.pack(fill="x", pady=1)
+            sliders[field_key] = slider
+
+        preset_row = tk.Frame(card, bg=CARD)
+        preset_row.pack(fill="x", pady=(8, 4))
+        tk.Label(
+            preset_row, text="Presets:", bg=CARD, fg=MUTED, font=(FONT, 8)
+        ).pack(side="left", padx=(0, 6))
+
+        def apply_preset(values: dict[str, Any]) -> None:
+            prof = DeviceCalibration.from_dict(values)
+            enabled_var.set(prof.enabled)
+            for field_name in ("red_gain", "green_gain", "blue_gain", "hue_shift", "saturation", "gamma"):
+                sliders[field_name].set(int(getattr(prof, field_name)))
+            commit()
+
+        for preset_name, preset_vals in CALIBRATION_PRESETS:
+            self._button(
+                preset_row,
+                preset_name,
+                lambda v=preset_vals: apply_preset(v),
+                "ghost",
+            ).pack(side="left", padx=(0, 4))
+
+        test_row = tk.Frame(card, bg=CARD)
+        test_row.pack(fill="x", pady=(4, 0))
+        tk.Label(
+            test_row, text="Test on device:", bg=CARD, fg=MUTED, font=(FONT, 8)
+        ).pack(side="left", padx=(0, 6))
+
+        def trigger_test(label: str, rgb: tuple[int, int, int]) -> None:
+            preview_color[0] = rgb
+            preview_active[0] = True
+            preview_badge.configure(text=f"Testing {label}", fg=SUCCESS)
+            update_preview_visuals(current_profile())
+            self._preview_device_calibration(device, rgb, seconds=8.0)
+
+        def resume_live() -> None:
+            preview_active[0] = False
+            preview_badge.configure(text="Live preview", fg=MUTED)
+            self._clear_device_calibration_preview(device)
+
+        test_swatches = [
+            ("White", (255, 255, 255)),
+            ("Red", (255, 0, 0)),
+            ("Green", (0, 255, 64)),
+            ("Forest", (24, 160, 88)),
+            ("Yellow", (255, 224, 0)),
+            ("Blue", (0, 0, 255)),
+            ("Violet", (140, 0, 255)),
+        ]
+        for sw_name, sw_rgb in test_swatches:
+            btn = tk.Button(
+                test_row,
+                text=" ",
+                bg=hexc(sw_rgb),
+                activebackground=hexc(sw_rgb),
+                relief="flat",
+                bd=1,
+                width=2,
+                cursor="hand2",
+                command=lambda n=sw_name, c=sw_rgb: trigger_test(n, c),
+            )
+            btn.pack(side="left", padx=(0, 3))
+            Tooltip(btn, f"Send {sw_name} {sw_rgb} to this device")
+
+        self._button(test_row, "Resume live", resume_live, "ghost").pack(
+            side="right"
+        )
+
+        guide_row = tk.Frame(card, bg=CARD)
+        guide_row.pack(fill="x", pady=(8, 0))
+        self._button(
+            guide_row,
+            "Guided: What colour do you see?",
+            lambda: self._open_calibration_wizard(
+                device,
+                on_apply=lambda values: apply_preset(values),
+                parent_window=card.winfo_toplevel(),
+            ),
+            "secondary",
+        ).pack(side="left")
+        tk.Label(
+            guide_row,
+            text="Step-by-step visual wizard",
+            bg=CARD,
+            fg=DIM,
+            font=(FONT, 8),
+        ).pack(side="left", padx=(8, 0))
+
+        if on_close_hooks is not None:
+            on_close_hooks.append(resume_live)
+
+        update_preview_visuals(profile)
+
+    def _open_calibration_wizard(
+        self,
+        device: dict[str, Any],
+        on_apply: Callable[[dict[str, Any]], None] | None = None,
+        parent_window: tk.Misc | None = None,
+    ) -> tk.Toplevel | None:
+        device_key = str(device.get("key", "")).strip()
+        if not device_key:
+            return None
+        owner = parent_window if parent_window is not None else self.root
+        window = tk.Toplevel(owner)
+        self._calibration_wizard_window = window
+        window.title(f"{APP_NAME} - Guided calibration")
+        window.configure(bg=BG)
+        window.resizable(False, False)
+        if getattr(self, "_icon_photo", None) is not None:
+            try:
+                window.iconphoto(False, self._icon_photo)
+            except Exception:
+                pass
+        try:
+            window.transient(owner)
+        except Exception:
+            pass
+
+        original_profile = get_device_calibration(self.settings, device_key)
+        step_index = [0]
+        step_bases: list[DeviceCalibration] = [DeviceCalibration()]
+        selected_answers: list[str] = ["ok"] * len(CALIBRATION_WIZARD_STEPS)
+        strength_var = tk.DoubleVar(value=1.0)
+        working_profile: list[DeviceCalibration] = [DeviceCalibration()]
+        finished = [False]
+
+        body = tk.Frame(window, bg=BG, padx=20, pady=18)
+        body.pack(fill="both", expand=True)
+
+        tk.Label(
+            body,
+            text=str(device.get("name", "RGB device")),
+            bg=BG,
+            fg=ACCENT,
+            font=(FONT_SEMI, 9),
+            anchor="w",
+        ).pack(fill="x")
+        step_title_label = tk.Label(
+            body,
+            text="",
+            bg=BG,
+            fg=TEXT,
+            font=(FONT_SEMI, 14),
+            anchor="w",
+        )
+        step_title_label.pack(fill="x", pady=(2, 4))
+        prompt_label = tk.Label(
+            body,
+            text="",
+            bg=BG,
+            fg=MUTED,
+            font=(FONT, 9),
+            anchor="w",
+            justify="left",
+            wraplength=520,
+        )
+        prompt_label.pack(fill="x", pady=(0, 10))
+
+        preview_outer, preview_card = self._card(body, fill="x", pady=(0, 10))
+        swatch_row = tk.Frame(preview_card, bg=CARD)
+        swatch_row.pack(fill="x")
+        target_swatch = tk.Canvas(
+            swatch_row, width=42, height=26, bg=CARD, highlightthickness=1, highlightbackground=BORDER
+        )
+        target_swatch.pack(side="left")
+        tk.Label(
+            swatch_row, text="->", bg=CARD, fg=MUTED, font=(FONT_SEMI, 10)
+        ).pack(side="left", padx=6)
+        output_swatch = tk.Canvas(
+            swatch_row, width=42, height=26, bg=CARD, highlightthickness=1, highlightbackground=BORDER
+        )
+        output_swatch.pack(side="left")
+        info_col = tk.Frame(swatch_row, bg=CARD)
+        info_col.pack(side="left", padx=(10, 0), fill="x", expand=True)
+        target_detail_label = tk.Label(
+            info_col, text="", bg=CARD, fg=TEXT, font=(FONT_SEMI, 9), anchor="w"
+        )
+        target_detail_label.pack(fill="x")
+        profile_summary_label = tk.Label(
+            info_col, text="", bg=CARD, fg=MUTED, font=(FONT, 8), anchor="w"
+        )
+        profile_summary_label.pack(fill="x")
+
+        strength_row = tk.Frame(body, bg=BG)
+        strength_row.pack(fill="x", pady=(0, 8))
+        tk.Label(
+            strength_row,
+            text="Adjustment strength:",
+            bg=BG,
+            fg=MUTED,
+            font=(FONT, 8),
+        ).pack(side="left", padx=(0, 8))
+
+        choices_frame = tk.Frame(body, bg=BG)
+        choices_frame.pack(fill="both", expand=True)
+
+        status_label = tk.Label(
+            body,
+            text="Pick the option that best matches what your eyes see on the device.",
+            bg=BG,
+            fg=DIM,
+            font=(FONT, 8),
+            anchor="w",
+            wraplength=520,
+        )
+        status_label.pack(fill="x", pady=(8, 10))
+
+        footer = tk.Frame(body, bg=BG)
+        footer.pack(fill="x")
+        back_btn = self._button(footer, "Back", lambda: go_back(), "ghost")
+        back_btn.pack(side="left")
+        self._button(footer, "Cancel", lambda: cancel(), "ghost").pack(
+            side="left", padx=(6, 0)
+        )
+        next_btn = self._button(footer, "Next ->", lambda: go_next(), "primary")
+        next_btn.pack(side="right")
+
+        choice_buttons: dict[str, tk.Button] = {}
+
+        def preview_current() -> None:
+            step = CALIBRATION_WIZARD_STEPS[step_index[0]]
+            target_rgb = tuple(step["target_rgb"])
+            prof = working_profile[0]
+            set_device_calibration(self.settings, device_key, prof)
+            self._preview_device_calibration(device, target_rgb, seconds=30.0)
+            cal_rgb = apply_device_calibration(target_rgb, prof)
+            target_swatch.configure(bg=hexc(target_rgb))
+            output_swatch.configure(bg=hexc(cal_rgb))
+            target_detail_label.configure(
+                text=f"Sending {step['target_name']} {target_rgb}  ->  Device drive {cal_rgb}"
+            )
+            profile_summary_label.configure(
+                text=(
+                    f"R {prof.red_gain}%  G {prof.green_gain}%  B {prof.blue_gain}%  |  "
+                    f"Hue {prof.hue_shift:+d} deg  Sat {prof.saturation}%  Gamma {prof.gamma}%"
+                )
+            )
+
+        def select_answer(answer_id: str) -> None:
+            idx = step_index[0]
+            step = CALIBRATION_WIZARD_STEPS[idx]
+            selected_answers[idx] = answer_id
+            working_profile[0] = apply_wizard_answer(
+                step_bases[idx],
+                str(step["id"]),
+                answer_id,
+                float(strength_var.get()),
+            )
+            for cid, btn in choice_buttons.items():
+                is_sel = cid == answer_id
+                btn.configure(
+                    bg=CARD_HOVER if is_sel else CARD,
+                    highlightbackground=ACCENT if is_sel else BORDER,
+                )
+            preview_current()
+            if answer_id == "ok":
+                status_label.configure(
+                    text=f"Keeping current balance for {step['target_name']}. Click Next to continue.",
+                    fg=SUCCESS,
+                )
+            else:
+                status_label.configure(
+                    text=f"Live fix applied on device — check if it looks closer to {step['target_name']}, or adjust Strength.",
+                    fg=SUCCESS,
+                )
+
+        def render_step() -> None:
+            idx = step_index[0]
+            step = CALIBRATION_WIZARD_STEPS[idx]
+            step_title_label.configure(text=str(step["title"]))
+            prompt_label.configure(text=str(step["prompt"]))
+            for child in choices_frame.winfo_children():
+                child.destroy()
+            choice_buttons.clear()
+
+            chosen = selected_answers[idx]
+            working_profile[0] = apply_wizard_answer(
+                step_bases[idx],
+                str(step["id"]),
+                chosen,
+                float(strength_var.get()),
+            )
+
+            for cid, label_text, desc_text in step["choices"]:
+                is_sel = cid == chosen
+                btn = tk.Button(
+                    choices_frame,
+                    text=f"{label_text}  —  {desc_text}",
+                    command=lambda c=cid: select_answer(c),
+                    bg=CARD_HOVER if is_sel else CARD,
+                    fg=TEXT,
+                    activebackground=CARD_HOVER,
+                    activeforeground=TEXT,
+                    relief="flat",
+                    bd=0,
+                    highlightthickness=1,
+                    highlightbackground=ACCENT if is_sel else BORDER,
+                    anchor="w",
+                    justify="left",
+                    padx=12,
+                    pady=8,
+                    font=(FONT, 9),
+                    cursor="hand2",
+                )
+                btn.pack(fill="x", pady=3)
+                choice_buttons[cid] = btn
+
+            back_btn.configure(state="normal" if idx > 0 else "disabled")
+            next_btn.configure(
+                text="Apply & Finish" if idx == len(CALIBRATION_WIZARD_STEPS) - 1 else "Next ->"
+            )
+            status_label.configure(
+                text="Look at your device now and click the colour you actually see.",
+                fg=DIM,
+            )
+            preview_current()
+
+        def on_strength_change() -> None:
+            select_answer(selected_answers[step_index[0]])
+
+        for s_label, s_val in WIZARD_STRENGTHS:
+            tk.Radiobutton(
+                strength_row,
+                text=s_label,
+                variable=strength_var,
+                value=s_val,
+                command=on_strength_change,
+                bg=BG,
+                fg=TEXT,
+                selectcolor=CARD,
+                activebackground=BG,
+                activeforeground=TEXT,
+                font=(FONT, 8),
+                highlightthickness=0,
+            ).pack(side="left", padx=(0, 8))
+
+        def go_back() -> None:
+            if step_index[0] > 0:
+                step_index[0] -= 1
+                render_step()
+
+        def go_next() -> None:
+            idx = step_index[0]
+            if idx + 1 < len(CALIBRATION_WIZARD_STEPS):
+                next_base = working_profile[0]
+                if len(step_bases) <= idx + 1:
+                    step_bases.append(next_base)
+                else:
+                    step_bases[idx + 1] = next_base
+                step_index[0] = idx + 1
+                render_step()
+            else:
+                finished[0] = True
+                final_prof = working_profile[0]
+                set_device_calibration(self.settings, device_key, final_prof)
+                self._schedule_save()
+                self._clear_device_calibration_preview(device)
+                if on_apply is not None:
+                    try:
+                        on_apply(final_prof.to_dict())
+                    except Exception:
+                        pass
+                self._calibration_wizard_window = None
+                try:
+                    window.destroy()
+                except Exception:
+                    pass
+                self._set_status("Guided colour calibration applied", SUCCESS)
+
+        def cancel() -> None:
+            if not finished[0]:
+                set_device_calibration(self.settings, device_key, original_profile)
+                self._schedule_save()
+                self._clear_device_calibration_preview(device)
+                if on_apply is not None:
+                    try:
+                        on_apply(original_profile.to_dict())
+                    except Exception:
+                        pass
+            self._calibration_wizard_window = None
+            try:
+                window.destroy()
+            except Exception:
+                pass
+
+        window.protocol("WM_DELETE_WINDOW", cancel)
+        render_step()
+        window.update_idletasks()
+        width = max(560, min(660, window.winfo_reqwidth()))
+        height = max(480, min(720, window.winfo_reqheight()))
+        x = owner.winfo_rootx() + max(0, (owner.winfo_width() - width) // 2)
+        y = owner.winfo_rooty() + max(0, (owner.winfo_height() - height) // 2)
+        window.geometry(f"{width}x{height}+{x}+{y}")
+        window.focus_force()
+        return window
 
     def _device_info_row(
         self, parent: tk.Widget, label: str, value: str
@@ -6883,6 +7637,15 @@ class RGBApp:
         interval = 180
         try:
             self._drain_ui_queue()
+            # Wallpaper/theme follow mode: only read the registry and (when the
+            # signature changed) the image thumbnail every 15 seconds.
+            if getattr(self.settings, "wallpaper_follow", False):
+                now = time.monotonic()
+                if now >= self._theme_follow_due:
+                    self._theme_follow_due = now + THEME_POLL_SECONDS
+                    self._check_theme_follow()
+            else:
+                self._theme_follow_due = 0.0
             # Tray-only mode is the normal state.  Updating dozens of hidden
             # Tk labels, canvases and meters every 180 ms wasted CPU.  Only the
             # small tray icon needs to follow the effect while withdrawn; the

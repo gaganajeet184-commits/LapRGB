@@ -19,6 +19,7 @@ from ctypes import wintypes
 from dataclasses import dataclass
 from typing import Any
 
+from .device_calibration import calibrate_for_device
 from .log import get_logger
 
 log = get_logger("direct_rgb")
@@ -379,6 +380,13 @@ class DirectRGBSync:
         self._wake.set()
         return has_devices
 
+    def clear_flash(self) -> None:
+        with self._lock:
+            self._test_color = None
+            self._test_until = 0.0
+            self._last_sent = None
+        self._wake.set()
+
     def repaint(self) -> None:
         """Re-send the current frame without reopening the HID devices."""
         with self._lock:
@@ -472,12 +480,14 @@ class DirectRGBSync:
             writers = list(self._writers.values())
         if not writers:
             return
-        scaled = _scale_brightness(
-            color, getattr(self.settings, "direct_rgb_brightness", 100)
-        )
+        brightness = getattr(self.settings, "direct_rgb_brightness", 100)
         success_names: list[str] = []
         errors: list[str] = []
         for writer in writers:
+            calibrated = calibrate_for_device(
+                color, self.settings, f"controller:{writer.device.key}"
+            )
+            scaled = _scale_brightness(calibrated, brightness)
             report = ds4_report(scaled, writer.device.transport)
             if writer.write(report):
                 success_names.append(writer.device.name)
