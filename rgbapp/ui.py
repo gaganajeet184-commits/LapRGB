@@ -2761,6 +2761,7 @@ class RGBApp:
         controllers: list[dict[str, Any]] = []
         for device in direct_devices:
             transport = str(device.get("transport", "USB"))
+            virtual = bool(device.get("virtual"))
             state = str(direct.get("state", "idle"))
             syncing = state == "syncing"
             controllers.append(
@@ -2768,12 +2769,21 @@ class RGBApp:
                     "key": f"controller:{device.get('key', device.get('name', ''))}",
                     "name": str(device.get("name", "Sony controller")),
                     "kind": "controller",
-                    "type_label": "Sony DualShock 4 lightbar",
+                    "type_label": (
+                        "Sony DualShock 4 lightbar (virtual)"
+                        if virtual
+                        else "Sony DualShock 4 lightbar"
+                    ),
                     "status": "Syncing lightbar" if syncing else "Connected",
                     "status_color": SUCCESS if syncing else WARNING,
                     "detail": (
                         f"{transport}  |  "
-                        f"{int(getattr(self.settings, 'direct_rgb_brightness', 100))}% "
+                        + (
+                            "Virtual controller via DS4Windows  |  "
+                            if virtual
+                            else ""
+                        )
+                        + f"{int(getattr(self.settings, 'direct_rgb_brightness', 100))}% "
                         "brightness"
                     ),
                     "connected": True,
@@ -2823,6 +2833,13 @@ class RGBApp:
         for device in rgb.get("device_list", []):
             type_label = str(device.get("type", "RGB device"))
             enabled = bool(device.get("enabled", True))
+            detail = (
+                f"{int(device.get('leds', 0))} LEDs  |  "
+                f"{int(device.get('zones', 0))} zones  |  "
+                f"{rgb.get('host')}:{rgb.get('port')}"
+            )
+            if device.get("virtual"):
+                detail += "  |  Virtual controller via DS4Windows"
             openrgb_cards.append(
                 {
                     "key": "openrgb:" + str(device.get("identifier", device.get("name", ""))),
@@ -2831,11 +2848,7 @@ class RGBApp:
                     "type_label": f"OpenRGB  |  {type_label}",
                     "status": "Syncing" if enabled else "Paused for this device",
                     "status_color": SUCCESS if enabled else WARNING,
-                    "detail": (
-                        f"{int(device.get('leds', 0))} LEDs  |  "
-                        f"{int(device.get('zones', 0))} zones  |  "
-                        f"{rgb.get('host')}:{rgb.get('port')}"
-                    ),
+                    "detail": detail,
                     "connected": bool(enabled),
                     "adjust_kind": "openrgb",
                     "source": "OpenRGB SDK",

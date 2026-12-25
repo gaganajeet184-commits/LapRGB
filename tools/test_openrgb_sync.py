@@ -32,6 +32,7 @@ class FakeDevice:
         self.name = name
         self.serial = serial
         self.location = ""
+        self.metadata = SimpleNamespace(location="")
         self.type = SimpleNamespace(name=device_type)
         self.zones = []
         self.leds = [object() for _ in range(leds)]
@@ -287,6 +288,208 @@ def test_device_list_and_per_device_pause() -> None:
         raise AssertionError("refresh did not invalidate the last frame")
 
 
+def test_controller_keepalive_and_virtual_label() -> None:
+    install_fake_openrgb()
+    from rgbapp import direct_rgb
+
+    settings = SimpleNamespace(
+        openrgb_sync=True,
+        openrgb_host="127.0.0.1",
+        openrgb_port=6742,
+        openrgb_zone_mode="auto",
+        openrgb_disabled_devices=[],
+    )
+    real = FakeDevice(
+        leds=1, name="Sony DualShock 4", serial="bt-serial", device_type="GAMEPAD"
+    )
+    # openrgb-python exposes OpenRGB's ControllerData.metadata.location, not
+    # a top-level device.location attribute.
+    real.metadata.location = (
+        r"HID: \\?\HID#VID_054C&PID_09CC&REV_0100#bt-instance"
+        r"#{4d1e55b2-f16f-11cf-88cb-001111000030}"
+    )
+    virtual = FakeDevice(
+        leds=1, name="Sony DualShock 4", serial="", device_type="GAMEPAD"
+    )
+    virtual.metadata.location = (
+        r"HID: \\?\HID#VID_054C&PID_05C4&REV_0100#2&BE03103&2&0000"
+        r"#{4d1e55b2-f16f-11cf-88cb-001111000030}"
+    )
+    fan = FakeDevice(leds=4, name="Corsair Fan", serial="FAN-1", device_type="FAN")
+    client = SimpleNamespace(devices=[real, virtual, fan])
+
+    original_check = direct_rgb._is_vigem_instance
+    direct_rgb._VIGEM_CACHE.clear()
+    direct_rgb._is_vigem_instance = lambda instance_id: (
+        "PID_05C4" in instance_id.upper()
+        and "REV_0100" in instance_id.upper()
+    )
+    try:
+        info = bridge.describe_devices(client, set())
+        sync = bridge.OpenRGBSync(settings)
+        if not bridge.is_controller_device(real):
+            raise AssertionError("real controller was not recognised")
+        if not bridge.is_controller_device(virtual):
+            raise AssertionError("virtual controller was not recognised")
+        if bridge.is_controller_device(fan):
+            raise AssertionError("fan was misclassified as a controller")
+        if info[0]["virtual"] or info[0]["name"] != "Sony DualShock 4":
+            raise AssertionError(f"real controller label is wrong: {info[0]}")
+        if not info[1]["virtual"] or info[1]["name"] != (
+            "Sony DualShock 4 (DS4Windows virtual)"
+        ):
+            raise AssertionError(f"virtual controller label is wrong: {info[1]}")
+        if info[0]["identifier"] == info[1]["identifier"]:
+            raise AssertionError("real and virtual controllers need distinct keys")
+        sync._send_frame((10, 20, 30), None, client, controllers_only=True)
+        if real.solid[-1][0] != (10, 20, 30) or virtual.solid[-1][0] != (10, 20, 30):
+            raise AssertionError("controller keepalive skipped a controller")
+        if fan.solid:
+            raise AssertionError("controller keepalive rewrote a non-controller device")
+        sync._send_frame((40, 50, 60), None, client)
+        if fan.solid[-1][0] != (40, 50, 60):
+            raise AssertionError("normal frame did not reach non-controller device")
+    finally:
+        direct_rgb._is_vigem_instance = original_check
+        direct_rgb._VIGEM_CACHE.clear()
+
+
+def test_controller_keepalive_during_static_frame() -> None:
+    install_fake_openrgb()
+    package = sys.modules["openrgb"]
+
+    class ControllerFakeClient(FakeClient):
+        def __init__(self, address="127.0.0.1", port=6742, name="LapRGB") -> None:
+            super().__init__(address, port, name)
+            self.devices = [
+                FakeDevice(
+                    leds=1,
+                    name="Sony DualShock 4",
+                    serial="controller-1",
+                    device_type="GAMEPAD",
+                )
+            ]
+
+    original_client = package.OpenRGBClient
+    original_keepalive = bridge._CONTROLLER_KEEPALIVE
+    package.OpenRGBClient = ControllerFakeClient
+    FakeClient.instances.clear()
+    bridge._CONTROLLER_KEEPALIVE = 0.08
+    settings = SimpleNamespace(
+        openrgb_sync=True,
+        openrgb_host="127.0.0.1",
+        openrgb_port=6742,
+        openrgb_zone_mode="auto",
+        openrgb_disabled_devices=[],
+    )
+    sync = bridge.OpenRGBSync(settings)
+    try:
+        sync.start()
+        sync.request_sync((12, 34, 56))
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline:
+            if FakeClient.instances:
+                device = FakeClient.instances[0].devices[0]
+                if len(device.solid) >= 3:
+                    break
+            time.sleep(0.02)
+        if not FakeClient.instances:
+            raise AssertionError("bridge did not connect")
+        device = FakeClient.instances[0].devices[0]
+        if len(device.solid) < 3:
+            raise AssertionError(
+                f"static controller colour was not re-sent: {device.solid}"
+            )
+        if not all(send == ((12, 34, 56), True) for send in device.solid):
+            raise AssertionError(f"unexpected keepalive payload: {device.solid}")
+        if sync.status()["state"] != "connected":
+            raise AssertionError(f"bridge status changed: {sync.status()}")
+    finally:
+        sync.stop()
+        package.OpenRGBClient = original_client
+        bridge._CONTROLLER_KEEPALIVE = original_keepalive
+
+
+def test_keepalive_failure_reconnects_automatically() -> None:
+    install_fake_openrgb()
+    package = sys.modules["openrgb"]
+
+    class FlakyControllerDevice(FakeDevice):
+        def __init__(self, fail_after=None) -> None:
+            super().__init__(
+                leds=1,
+                name="Sony DualShock 4",
+                serial="controller-1",
+                device_type="GAMEPAD",
+            )
+            self.fail_after = fail_after
+            self.calls = 0
+
+        def set_color(self, color, fast=False) -> None:
+            self.calls += 1
+            if self.fail_after is not None and self.calls > self.fail_after:
+                raise RuntimeError("controller disconnected")
+            super().set_color(color, fast)
+
+    class ReconnectingControllerClient(FakeClient):
+        attempts = 0
+
+        def __init__(self, address="127.0.0.1", port=6742, name="LapRGB") -> None:
+            super().__init__(address, port, name)
+            ReconnectingControllerClient.attempts += 1
+            fail_after = 1 if ReconnectingControllerClient.attempts == 1 else None
+            self.devices = [FlakyControllerDevice(fail_after=fail_after)]
+
+    original_client = package.OpenRGBClient
+    original_keepalive = bridge._CONTROLLER_KEEPALIVE
+    package.OpenRGBClient = ReconnectingControllerClient
+    FakeClient.instances.clear()
+    ReconnectingControllerClient.attempts = 0
+    bridge._CONTROLLER_KEEPALIVE = 0.08
+    settings = SimpleNamespace(
+        openrgb_sync=True,
+        openrgb_host="127.0.0.1",
+        openrgb_port=6742,
+        openrgb_zone_mode="auto",
+        openrgb_disabled_devices=[],
+    )
+    sync = bridge.OpenRGBSync(settings)
+    try:
+        sync.start()
+        sync.request_sync((12, 34, 56))
+        deadline = time.monotonic() + 4.0
+        while time.monotonic() < deadline:
+            if (
+                ReconnectingControllerClient.attempts >= 2
+                and FakeClient.instances[1].devices[0].solid
+                and sync.status()["state"] == "connected"
+            ):
+                break
+            time.sleep(0.03)
+        if ReconnectingControllerClient.attempts < 2:
+            raise AssertionError(
+                "keepalive failure permanently paused the OpenRGB bridge"
+            )
+        first = FakeClient.instances[0]
+        second = FakeClient.instances[1]
+        if not first.disconnected:
+            raise AssertionError("failed keepalive did not drop the old client")
+        if not second.devices[0].solid or second.devices[0].solid[0] != (
+            (12, 34, 56),
+            True,
+        ):
+            raise AssertionError(
+                f"reconnected client did not receive the current frame: "
+                f"{second.devices[0].solid}"
+            )
+        if sync.status()["state"] != "connected":
+            raise AssertionError(f"bridge did not recover: {sync.status()}")
+    finally:
+        sync.stop()
+        package.OpenRGBClient = original_client
+        bridge._CONTROLLER_KEEPALIVE = original_keepalive
+
+
 def test_disabled_and_unreachable() -> None:
     settings = SimpleNamespace(
         openrgb_sync=False,
@@ -310,6 +513,9 @@ def main() -> int:
     test_fake_bridge_round_trip()
     test_no_automatic_retry()
     test_device_list_and_per_device_pause()
+    test_controller_keepalive_and_virtual_label()
+    test_controller_keepalive_during_static_frame()
+    test_keepalive_failure_reconnects_automatically()
     test_disabled_and_unreachable()
     print("OpenRGB bridge checks passed")
     return 0

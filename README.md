@@ -236,8 +236,17 @@ LapRGB can mirror its current lighting to every device that
 - Default address: `127.0.0.1:6742`.
 - The bridge runs on a background thread with a latest-colour queue, so a slow
   or stopped server never stalls the lighting engine.
-- A failed connection is tried once, then paused. LapRGB does not poll or retry
-  in the background; start OpenRGB and press **Save & test** to reconnect.
+- Controller devices receive the current frame about 10 times a second even
+  when the colour is static, keeping their lightbars in sync during gameplay;
+  all other OpenRGB hardware is still written only when the colour changes.
+  If a controller keepalive fails, the bridge drops the connection and
+  reconnects automatically.
+- A DS4Windows virtual DualShock 4 reported by OpenRGB is marked
+  **(DS4Windows virtual)** on the Devices page so the physical and virtual
+  entries are easy to tell apart.
+- A failed initial connection is tried once, then paused. LapRGB does not poll
+  or retry in the background; start OpenRGB and press **Save & test** to
+  reconnect.
 - **Colour layout: Auto** splits the current left/centre/right colours across
   each OpenRGB device's LEDs in 3-zone mode. On a single-zone laptop, this lets
   a keyboard, strip, fan, or mouse show the full multi-colour effect.
@@ -259,6 +268,13 @@ Windows HID:
 - **Test red** sends one safe colour and then restores the current frame.
 - **Rescan** looks again after reconnecting the controller.
 - 3-zone effects are averaged for the single lightbar.
+- The current lightbar colour is re-asserted about 10 times a second even while
+  the frame is static, so DS4Windows or a game rewriting the lightbar during
+  play cannot leave it on a stale colour.
+- When DS4Windows is running, its virtual DualShock 4 on ViGEmBus is shown as
+  **DualShock 4 (virtual)** and written alongside the real controller.
+  DS4Windows forwards those lightbar writes to the physical pad, which keeps
+  its own rumble/output reports carrying LapRGB's colour.
 - A disconnected controller, a locked HID handle, or a game writing to the
   lightbar never blocks keyboard lighting.
 - DualShock 4 is the verified direct path today. Other controllers and RGB
@@ -465,8 +481,10 @@ Set `LAPRGB_DATA_DIR` to use a portable data folder for testing.
   LapRGB does not install, launch, or configure OpenRGB. If the server is not
   reachable, sync turns itself off instead of retrying forever.
 - Direct controller sync currently supports the Sony DualShock 4 over USB and
-  Bluetooth. It does not emulate a controller, read game input, or change rumble
-  settings; it only writes the lightbar colour.
+  Bluetooth. It does not create a virtual controller, read game input, or change
+  rumble settings; it only writes the lightbar colour. If DS4Windows' virtual
+  DualShock 4 is already present, LapRGB writes to it as well so DS4Windows
+  keeps forwarding the same colour.
 - The Bluetooth strip bridge is BLE-only and remains a preview until the retail
   controller is physically verified.
 - LED order varies between devices. Use **Single colour** for OpenRGB devices

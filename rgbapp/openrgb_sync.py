@@ -12,6 +12,13 @@ OpenRGB exposes each device's LED/mode-colour count, so this works for keyboards
 strips, fans and mice without assuming a particular model.
 
 Protocol/library: https://github.com/jath03/openrgb-python (MIT).
+
+Controllers need one extra step: DS4Windows (and games using its virtual pad)
+periodically rewrite a DualShock 4 lightbar, and OpenRGB only writes when told
+to.  The worker therefore re-sends the latest colour to controller devices
+periodically even while the frame itself is unchanged, which keeps the
+lightbar in sync during gameplay.  Other RGB devices still only receive a
+write when the colour actually changes.
 """
 
 from __future__ import annotations
@@ -29,6 +36,9 @@ from .log import get_logger
 log = get_logger("openrgb")
 
 Color = tuple[int, int, int]
+
+_CONTROLLER_KEEPALIVE = 0.1
+_WORKER_IDLE_WAIT = 0.75
 
 OPENRGB_PACKAGE = "openrgb"
 OPENRGB_INSTALL_URL = "https://openrgb.org/"
@@ -168,6 +178,65 @@ def device_type_label(device: object) -> str:
     return name.replace("_", " ").title()
 
 
+def is_controller_device(device: object) -> bool:
+    """Return True for game controllers exposed by OpenRGB."""
+    label = device_type_label(device).lower()
+    if label in {"controller", "gamepad", "game pad"}:
+        return True
+    raw = getattr(device, "type", None)
+    type_name = _safe_text(getattr(raw, "name", "")) or _safe_text(raw)
+    if type_name.replace("DeviceType.", "").strip(" ._").upper() == "GAMEPAD":
+        return True
+    name = _safe_text(getattr(device, "name", "")).lower()
+    return any(
+        hint in name
+        for hint in (
+            "dualshock",
+            "dualsense",
+            "dual shock",
+            "dual sense",
+            "gamepad",
+            "game pad",
+        )
+    )
+
+
+def _device_location_texts(device: object) -> list[str]:
+    """Collect the SDK location strings openrgb-python exposes for a device.
+
+    OpenRGB sends the HID path in ``metadata.location``; newer or mocked
+    clients may also expose it directly as ``location`` or ``path``.
+    """
+    texts: list[str] = []
+    for attribute in ("location", "path"):
+        value = _safe_text(getattr(device, attribute, ""))
+        if value:
+            texts.append(value)
+    for holder_name in ("metadata", "data"):
+        holder = getattr(device, holder_name, None)
+        if holder is None:
+            continue
+        metadata = getattr(holder, "metadata", holder)
+        value = _safe_text(getattr(metadata, "location", ""))
+        if value:
+            texts.append(value)
+    return texts
+
+
+def is_virtual_controller_device(device: object) -> bool:
+    """Return True for a DS4Windows/ViGEm virtual controller in OpenRGB."""
+    if not is_controller_device(device):
+        return False
+    try:
+        from .direct_rgb import is_vigem_virtual_path
+    except Exception:
+        return False
+    return any(
+        is_vigem_virtual_path(value)
+        for value in _device_location_texts(device)
+    )
+
+
 def describe_devices(client: object, disabled: set[str]) -> list[dict]:
     """Return JSON-friendly device details for the Devices page."""
     devices: list[dict] = []
@@ -175,6 +244,9 @@ def describe_devices(client: object, disabled: set[str]) -> list[dict]:
         try:
             identifier = device_identifier(device, index)
             name = _safe_text(getattr(device, "name", "")) or f"Device {index + 1}"
+            virtual = is_virtual_controller_device(device)
+            if virtual and "virtual" not in name.lower():
+                name = f"{name} (DS4Windows virtual)"
             leds = len(getattr(device, "leds", []) or [])
             zones = len(getattr(device, "zones", []) or [])
             devices.append(
@@ -185,6 +257,7 @@ def describe_devices(client: object, disabled: set[str]) -> list[dict]:
                     "leds": leds,
                     "zones": zones,
                     "enabled": identifier not in disabled,
+                    "virtual": virtual,
                 }
             )
         except Exception:
@@ -244,6 +317,7 @@ class OpenRGBSync:
         self._thread: threading.Thread | None = None
         self._client = None
         self._last_sent: tuple[Color, tuple[Color, ...] | None] | None = None
+        self._last_send_time = 0.0
         self._test_frame: tuple[str, Color, float] | None = None
         self._force_reconnect = False
         # A failed connect is not retried in a loop.  The user can press
@@ -461,12 +535,23 @@ class OpenRGBSync:
         rgb: Color,
         zones: tuple[Color, ...] | None,
         client,
+        controllers_only: bool = False,
     ) -> None:
-        """Send one colour, or a left-to-right blend, to every OpenRGB device."""
+        """Send one colour, or a left-to-right blend, to every OpenRGB device.
+
+        ``controllers_only`` is used by the periodic controller keepalive so
+        non-controller hardware is not rewritten while a frame is static.
+        """
         from openrgb.utils import ModeColors, RGBColor
 
         split = self._split_enabled(zones)
         devices = list(getattr(client, "devices", []) or [])
+        if controllers_only:
+            devices = [
+                device for device in devices if is_controller_device(device)
+            ]
+            if not devices:
+                return
         if not devices:
             client.set_color(RGBColor(*rgb), fast=True)
             return
@@ -541,10 +626,53 @@ class OpenRGBSync:
         if failures and successes == 0:
             raise failures[-1]
 
+    def _client_has_controllers(self) -> bool:
+        client = self._client
+        if client is None:
+            return False
+        try:
+            devices = list(getattr(client, "devices", []) or [])
+        except Exception:
+            return False
+        return any(is_controller_device(device) for device in devices)
+
+    def _idle_wait(self) -> float:
+        """Sleep until the next frame, or sooner when a controller needs a keepalive."""
+        with self._lock:
+            frame = self._pending
+            last_sent = self._last_sent
+            has_test = self._test_frame is not None
+        if (
+            self._client is None
+            or frame is None
+            or has_test
+            or frame != last_sent
+            or not self._client_has_controllers()
+        ):
+            return _WORKER_IDLE_WAIT
+        remaining = _CONTROLLER_KEEPALIVE - (
+            time.monotonic() - self._last_send_time
+        )
+        return max(0.02, min(_WORKER_IDLE_WAIT, remaining))
+
+    def _controller_keepalive_due(
+        self, frame: tuple[Color, tuple[Color, ...] | None] | None
+    ) -> bool:
+        if (
+            frame is None
+            or self._client is None
+            or frame != self._last_sent
+            or not self._client_has_controllers()
+        ):
+            return False
+        return (
+            time.monotonic() - self._last_send_time >= _CONTROLLER_KEEPALIVE
+        )
+
     def _worker(self) -> None:
         log.info("OpenRGB bridge thread started (id=%s)", threading.get_ident())
         while not self._stop.is_set():
-            self._wake.wait(0.75)
+            self._wake.wait(self._idle_wait())
             self._wake.clear()
             if self._stop.is_set():
                 break
@@ -574,28 +702,52 @@ class OpenRGBSync:
                     continue
             if self._client is None:
                 continue
+            keepalive = False
             if frame == self._last_sent and not has_test:
-                continue
+                if not self._controller_keepalive_due(frame):
+                    continue
+                keepalive = True
             rgb, zones = frame if frame is not None else ((0, 0, 0), None)
             try:
-                self._send_frame(rgb, zones, self._client)
-                self._last_sent = frame
-                count = len(getattr(self._client, "devices", []) or [])
-                self._set_status(
-                    "connected",
-                    f"OpenRGB connected ({count} device{'s' if count != 1 else ''}).",
-                    count,
-                )
+                if keepalive:
+                    self._send_frame(
+                        rgb, zones, self._client, controllers_only=True
+                    )
+                else:
+                    self._send_frame(rgb, zones, self._client)
+                self._last_send_time = time.monotonic()
+                if not keepalive:
+                    self._last_sent = frame
+                    count = len(getattr(self._client, "devices", []) or [])
+                    self._set_status(
+                        "connected",
+                        f"OpenRGB connected ({count} device{'s' if count != 1 else ''}).",
+                        count,
+                    )
             except Exception as exc:
                 self._last_error = str(exc)
-                log.warning("OpenRGB set_color failed: %s", exc)
-                self._close_client()
-                self._connect_paused = True
-                self._set_status(
-                    "error",
-                    f"OpenRGB stopped responding. Automatic retry is off; "
-                    f"press Save & test to reconnect. ({exc})",
-                )
+                if keepalive:
+                    # A controller may have been unplugged since the last
+                    # frame.  Drop the connection and let the worker reconnect
+                    # automatically instead of permanently pausing the bridge.
+                    log.warning(
+                        "OpenRGB controller keepalive failed; reconnecting: %s",
+                        exc,
+                    )
+                    self._close_client()
+                    self._set_status(
+                        "error",
+                        f"OpenRGB controller keepalive failed; reconnecting... ({exc})",
+                    )
+                else:
+                    log.warning("OpenRGB set_color failed: %s", exc)
+                    self._close_client()
+                    self._connect_paused = True
+                    self._set_status(
+                        "error",
+                        f"OpenRGB stopped responding. Automatic retry is off; "
+                        f"press Save & test to reconnect. ({exc})",
+                    )
             # Limit the bridge to about 15 updates/s.  The queue always keeps
             # only the newest frame, so a faster effect never builds a backlog.
             self._stop.wait(0.065)

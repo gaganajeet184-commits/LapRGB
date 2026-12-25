@@ -6,6 +6,13 @@ controller's HID output report over USB or Bluetooth on Windows and mirrors the
 current keyboard colour to the lightbar.  It is deliberately small and
 best-effort: a missing controller, a disconnected Bluetooth link or a locked
 device never blocks the lighting engine.
+
+When DS4Windows is running it exposes a virtual DualShock 4 on ViGEmBus beside
+the real pad and forwards the virtual pad's lightbar writes to the physical
+controller.  Both collections are therefore kept up to date, and the current
+colour is re-asserted periodically.  Without that keepalive, DS4Windows' own
+output reports or a game writing to the virtual pad would replace a static
+lightbar colour until the next colour change.
 """
 
 from __future__ import annotations
@@ -41,6 +48,7 @@ DS4_BT_REPORT_LENGTH = 78
 DS4_USB_REPORT_LENGTH = 32
 _SCAN_INTERVAL = 4.0
 _WRITE_INTERVAL = 0.045
+_KEEPALIVE_INTERVAL = 0.1
 
 
 @dataclass(frozen=True)
@@ -53,12 +61,14 @@ class DirectRGBDevice:
     vendor_id: int
     product_id: int
     path: bytes
+    virtual: bool = False
 
-    def as_dict(self) -> dict[str, str]:
+    def as_dict(self) -> dict[str, Any]:
         return {
             "key": self.key,
             "name": self.name,
             "transport": self.transport,
+            "virtual": self.virtual,
         }
 
 
@@ -81,6 +91,130 @@ def _transport(info: dict[str, Any], path: bytes) -> str:
     if b"BTHENUM" in upper or b"00001124" in upper:
         return "Bluetooth"
     return "USB"
+
+
+_VIGEM_CACHE: dict[str, bool] = {}
+_VIGEM_CACHE_LOCK = threading.Lock()
+_CFGMGR32 = None
+_CFGMGR32_BOUND = False
+
+
+def _bind_cfgmgr32():
+    """Bind the Configuration Manager APIs needed to inspect device parents."""
+    global _CFGMGR32, _CFGMGR32_BOUND
+    if _CFGMGR32_BOUND:
+        return _CFGMGR32
+    _CFGMGR32_BOUND = True
+    if not hasattr(ctypes, "WinDLL"):
+        return None
+    try:
+        dll = ctypes.WinDLL("cfgmgr32", use_last_error=True)
+        dll.CM_Locate_DevNodeW.argtypes = [
+            ctypes.POINTER(wintypes.DWORD),
+            wintypes.LPCWSTR,
+            wintypes.ULONG,
+        ]
+        dll.CM_Locate_DevNodeW.restype = wintypes.ULONG
+        dll.CM_Get_Parent.argtypes = [
+            ctypes.POINTER(wintypes.DWORD),
+            wintypes.DWORD,
+            wintypes.ULONG,
+        ]
+        dll.CM_Get_Parent.restype = wintypes.ULONG
+        dll.CM_Get_Device_IDW.argtypes = [
+            wintypes.DWORD,
+            wintypes.LPWSTR,
+            wintypes.ULONG,
+            wintypes.ULONG,
+        ]
+        dll.CM_Get_Device_IDW.restype = wintypes.ULONG
+        _CFGMGR32 = dll
+    except Exception:
+        log.debug("Could not bind Configuration Manager APIs", exc_info=True)
+        _CFGMGR32 = None
+    return _CFGMGR32
+
+
+def _hid_instance_id(path_text: str) -> str:
+    """Turn a Windows HID interface path/location into a device instance ID."""
+    upper = path_text.upper()
+    index = upper.find("HID#")
+    if index < 0:
+        return ""
+    tail = path_text[index:]
+    interface = tail.find("#{")
+    if interface >= 0:
+        tail = tail[:interface]
+    parts = [part for part in tail.split("#") if part]
+    if len(parts) < 3:
+        return ""
+    return "\\".join(parts[:3])
+
+
+def _is_vigem_instance(instance_id: str) -> bool | None:
+    """Return True when a HID device hangs off a root-enumerated virtual bus.
+
+    ``None`` means the device node could not be inspected (for example a
+    removed controller that only left a phantom entry behind), so callers do
+    not cache it as a definitive answer.
+    """
+    dll = _bind_cfgmgr32()
+    if dll is None or not instance_id:
+        return None
+    device = wintypes.DWORD(0)
+    try:
+        if dll.CM_Locate_DevNodeW(ctypes.byref(device), instance_id, 0) != 0:
+            return None
+        buffer = ctypes.create_unicode_buffer(512)
+        for _ in range(8):
+            if dll.CM_Get_Device_IDW(device.value, buffer, 512, 0) != 0:
+                return None
+            identifier = buffer.value.lower()
+            if "vigem" in identifier or identifier.startswith("root\\system"):
+                return True
+            parent = wintypes.DWORD(0)
+            if dll.CM_Get_Parent(ctypes.byref(parent), device.value, 0) != 0:
+                return False
+            if parent.value in (0, device.value):
+                return False
+            device = parent
+    except Exception:
+        log.debug("Could not inspect HID device parents", exc_info=True)
+        return None
+    return False
+
+
+def is_vigem_virtual_path(path: object) -> bool:
+    """Identify a DS4Windows/ViGEm virtual controller by its HID path.
+
+    DS4Windows creates a virtual DualShock 4 on ViGEmBus so games see a native
+    controller.  Its HID interface looks like a real USB DualShock 4, so the
+    parent chain (``ROOT\\SYSTEM`` / ViGEmBus) is what tells them apart.
+    """
+    if isinstance(path, (bytes, bytearray)):
+        text = bytes(path).decode("utf-8", "ignore")
+    else:
+        text = str(path or "")
+    if not text:
+        return False
+    if "vigem" in text.lower():
+        return True
+    instance_id = _hid_instance_id(text)
+    if not instance_id:
+        return False
+    cache_key = instance_id.upper()
+    with _VIGEM_CACHE_LOCK:
+        cached = _VIGEM_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+    result = _is_vigem_instance(instance_id)
+    if result is None:
+        return False
+    with _VIGEM_CACHE_LOCK:
+        if len(_VIGEM_CACHE) > 64:
+            _VIGEM_CACHE.clear()
+        _VIGEM_CACHE[cache_key] = result
+    return result
 
 
 def enumerate_devices() -> list[DirectRGBDevice]:
@@ -119,15 +253,18 @@ def enumerate_devices() -> list[DirectRGBDevice]:
             seen_paths.add(path)
             transport = _transport(info, path)
             model = DUALSHOCK4_MODELS[product_id]
+            virtual = is_vigem_virtual_path(path)
+            name = f"{model} (virtual)" if virtual else f"{model} ({transport})"
             key = hashlib.sha1(path).hexdigest()[:12]
             devices.append(
                 DirectRGBDevice(
                     key=key,
-                    name=f"{model} ({transport})",
+                    name=name,
                     transport=transport,
                     vendor_id=SONY_VENDOR_ID,
                     product_id=product_id,
                     path=path,
+                    virtual=virtual,
                 )
             )
         except Exception:
@@ -512,6 +649,21 @@ class DirectRGBSync:
             )
             self._rescan = True
 
+    def _should_write(
+        self,
+        color: tuple[int, int, int] | None,
+        last_sent: tuple[int, int, int] | None,
+        now: float,
+        last_write: float,
+    ) -> bool:
+        """Decide whether the current frame needs to be written now."""
+        if color is None or now - last_write < _WRITE_INTERVAL:
+            return False
+        # A static colour still needs periodic re-assertion: DS4Windows and
+        # games writing to its virtual pad regularly overwrite the lightbar,
+        # while effects/OpenRGB only emit a frame when the colour changes.
+        return color != last_sent or now - last_write >= _KEEPALIVE_INTERVAL
+
     def _run(self) -> None:
         next_scan = 0.0
         while not self._stop.is_set():
@@ -548,7 +700,7 @@ class DirectRGBSync:
                 last_write = self._last_write
                 has_writers = bool(self._writers)
             if color is not None and has_writers:
-                if color != last_sent and now - last_write >= _WRITE_INTERVAL:
+                if self._should_write(color, last_sent, now, last_write):
                     self._write(color)
                     self._last_write = now
 

@@ -1,5 +1,13 @@
 # 📝 Changelog
 
+## 2.4.2 - 25 December 2026
+
+### Fixed
+
+- **Controller lightbar stays in sync during gameplay:** direct DualShock 4 sync now re-asserts the current colour about 10 times a second even when the lighting frame has not changed, instead of writing only on colour changes. DS4Windows and games can no longer leave the lightbar on a stale colour while the controller is being used.
+- **OpenRGB controller keepalive:** while a frame is static, the OpenRGB bridge re-sends it only to controller/gamepad devices so their lightbars stay in sync; keyboards, fans, strips and other hardware are still written only when the colour changes. A failed controller keepalive now drops the connection and reconnects automatically instead of pausing the bridge.
+- **DS4Windows virtual DualShock 4 labelling:** the ViGEmBus virtual controller is identified by its device parent chain and labelled `(virtual)` / `(DS4Windows virtual)` in the Devices page, while LapRGB keeps writing to both the physical controller and the virtual pad (whose lightbar output DS4Windows forwards to the real controller).
+
 ## 2.4.1 - 22 December 2026
 
 ### 🐛 Fixed
